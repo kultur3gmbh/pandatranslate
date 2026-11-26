@@ -868,7 +868,7 @@ final class PandaTranslate_Plugin {
 			}, $context, true );
 			$public_rows = $this->repository->find_many( array_keys( $public_keys + $toolbar_keys ), $language );
 		}
-		$result = $this->extractor->transform( $html, function ( $unit ) use ( $language, $editing, $memory, $public_rows, $public_keys ) {
+		$result = $this->extractor->transform( $html, function ( $unit, $node = null ) use ( $language, $editing, $memory, $public_rows, $public_keys ) {
 			if ( ( $editing || $this->scan_mode ) && method_exists( $this->repository, 'record_context' ) ) $this->repository->record_context( $unit['key'], get_queried_object_id() );
 			$row = null !== $public_rows ? ( $public_rows[$unit['key']] ?? null ) : ( $language ? $this->repository->find( $unit['key'], $language, $unit['source_hash'] ) : null );
 			if ( null !== $public_rows && $row && $row['source_hash'] !== $unit['source_hash'] ) $row = null;
@@ -881,6 +881,16 @@ final class PandaTranslate_Plugin {
 						$row = $this->repository->find( $unit['key'], $language, $unit['source_hash'] );
 					} elseif ( 'published' === $legacy['status'] ) $row = $legacy;
 				}
+			}
+			if ( ! $editing && ! $this->scan_mode && $language ) {
+				$unchanged = $row && 'published' === $row['status'] && 'manual' !== ( $row['provider'] ?? '' ) && PandaTranslate_Translation_Memory::unchanged( $unit['source_html'], $row['translated_html'] );
+				$structured = PandaTranslate_Frontend::structured_builder_heading( $node, $language, ! $row || $unchanged );
+				if ( null !== $structured ) return $structured;
+				if ( $row && 'automatic' === $row['status'] ) {
+					$published = $memory->lookup( $unit['source_html'] );
+					if ( null !== $published ) return $published;
+				}
+				if ( $unchanged ) $row = null;
 			}
 			// A corrected dictionary entry supersedes stale imported copies, never page-specific manual text.
 			if ( $row && 'translatepress-import' === ( $row['provider'] ?? '' ) ) { $corrected = $memory->manual_lookup( $unit['source_html'] ); if ( null !== $corrected ) return $corrected; }

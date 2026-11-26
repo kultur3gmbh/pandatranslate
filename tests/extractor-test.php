@@ -49,3 +49,12 @@ assert( false !== strpos( $result, 'Adresse e-mail' ) && false !== strpos( $resu
 assert( false !== strpos( $result, 'placeholder="Arriv' ) && false !== strpos( $result, '>Adultes</option>' ) );
 assert( false !== strpos( $result, 'name="calendar_consent" value="1" required' ) );
 assert( false !== strpos( $result, 'value="2026-12-01"' ) && false !== strpos( $result, '<option value="2">2</option>' ) );
+
+
+$button = '<a href="/book" class="fusion-button button-default"><span class="fusion-button-text">Jetzt kaufen</span></a>';
+$result = $extractor->transform( $button, function ( $unit ) {
+	assert( '<span class="fusion-button-text">Jetzt kaufen</span>' === $unit['source_html'] );
+	return '<span class="fusion-button-text">Acheter</span>';
+} );
+assert( false !== strpos( $result, 'href="/book"' ) && false !== strpos( $result, '>Acheter</span>' ) );
+echo "Avada link buttons enter the normal translation inventory\n";

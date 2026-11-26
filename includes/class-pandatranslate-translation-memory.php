@@ -25,6 +25,7 @@ final class PandaTranslate_Translation_Memory {
 		foreach ( $repository->published_imports( $language, array_keys( $hashes ) ) as $row ) {
 			$key = self::canonical( $row['source_html'] );
 			if ( '' === $key ) continue;
+			if ( 'manual-dictionary' !== ( $row['provider'] ?? '' ) && self::unchanged( $row['source_html'], $row['translated_html'] ) ) continue;
 			if ( 'manual-dictionary' === ( $row['provider'] ?? '' ) ) {
 				if ( isset( $this->manual_dictionary[$key] ) && $this->manual_dictionary[$key] !== $row['translated_html'] ) $this->manual_dictionary[$key] = false;
 				elseif ( ! array_key_exists( $key, $this->manual_dictionary ) ) $this->manual_dictionary[$key] = $row['translated_html'];
@@ -41,6 +42,9 @@ final class PandaTranslate_Translation_Memory {
 		return array_unique( array( $source, trim( $source ), $decoded, trim( $decoded ), self::canonical( $source ), htmlentities( $decoded, ENT_NOQUOTES | ENT_HTML5, 'UTF-8' ), htmlspecialchars( $decoded, ENT_NOQUOTES | ENT_HTML5, 'UTF-8' ) ) );
 	}
 	private static function canonical( $source ) { return trim( preg_replace( '/[\s\x{00a0}]+/u', ' ', html_entity_decode( $source, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ); }
+	public static function unchanged( $source, $translation ) {
+		return self::canonical( $source ) === self::canonical( $translation );
+	}
 	public function lookup( $source ) { $key = self::canonical( $source ); if ( '' === $key ) return null; $value = $this->translations[$key] ?? null; return is_string( $value ) && '' !== $value ? $value : null; }
 	public function transform( $html ) {
 		if ( ! $this->translations ) return $html;

@@ -12,6 +12,34 @@ final class PandaTranslate_Template_Protector {
 		if ( 'stored-template-html' === $kind || preg_match( '~<(?:div|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|h[1-6]|img|svg|section|figure|form|input|label|script|style)\b~i', $source ) ) return self::protect( $source, true );
 		return PandaTranslate_Inline_Protector::protect( $source );
 	}
+	/** Plain text for the inventory, plus editable runs that keep all original placeholders. */
+	public static function inventory_view( array $row ) {
+		$source = self::prepare_row( $row );
+		$translation = self::prepare_row( array_merge( $row, array( 'source_html' => $row['translated_html'] ) ) );
+		$editor = '' === $row['translated_html'] ? $source['text'] : PandaTranslate_Inline_Protector::map_editor_text( $source, $translation, $row['translated_html'] );
+		$runs = preg_split( '/(\[\[PT:\d+:(?:OPEN|CLOSE|VOID)\]\])/', $editor, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$parts = array();
+		foreach ( $runs as $index => $run ) {
+			if ( $index % 2 || '' === trim( $run ) ) $parts[] = array( 'keep' => $run );
+			else $parts[] = array( 'text' => '' === $row['translated_html'] ? '' : html_entity_decode( $run, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), 'original' => '' === $row['translated_html'] ? '' : $run );
+		}
+		if ( ! array_filter( $parts, static function ( $part ) { return isset( $part['text'] ); } ) ) $parts[] = array( 'text' => '', 'original' => '' );
+		return array( 'source' => self::inventory_text( $source ), 'translation' => self::inventory_text( $translation ), 'parts' => $parts );
+	}
+
+	private static function inventory_text( array $prepared ) {
+		$tokens = array();
+		foreach ( $prepared['tokens'] as $marker => $value ) {
+			$display = '';
+			if ( preg_match( '/^Panda Translate(?: Multilingual)?$/i', $value ) ) $display = $value;
+			elseif ( preg_match( '~^<br\b|^</(?:p|div|li|h[1-6]|tr)\b~i', $value ) ) $display = "\n";
+			$tokens[ $marker ] = $display;
+		}
+		$text = strtr( $prepared['text'], $tokens );
+		$text = preg_replace( '~<br\s*/?>|</(?:p|div|li|h[1-6]|tr)\s*>~i', "\n", $text );
+		return trim( html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+	}
+
 	public static function restore_prepared( $translated, array $protected ) {
 		return isset( $protected['template'] ) ? self::restore( $translated, $protected['tokens'], 'html' === $protected['template'] ) : PandaTranslate_Inline_Protector::restore( $translated, $protected['tokens'] );
 	}

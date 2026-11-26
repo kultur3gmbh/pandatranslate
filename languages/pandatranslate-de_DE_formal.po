@@ -2193,3 +2193,15 @@ msgstr "Aktivierte Übersetzungs-APIs"
 msgctxt "Page title"
 msgid "My account"
 msgstr "Mein Konto"
+
+#: includes/class-pandatranslate-text-admin.php
+msgid "Entries"
+msgstr "Einträge"
+
+#: includes/class-pandatranslate-text-admin.php
+msgid "Post IDs"
+msgstr "Beitrags-IDs"
+
+#: includes/class-pandatranslate-text-admin.php
+msgid "Menu item ID"
+msgstr "Menüeintrags-ID"

@@ -3,7 +3,7 @@ Contributors: kultur3gmbh
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.8.6
+Stable tag: 0.8.7
 License: GPL-3.0-only
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -66,6 +66,11 @@ The WordPress.org distribution uses the standard WordPress.org update system. Se
 The pandatranslate_migration_sources filter allows verified future import adapters to register label, detected and render callbacks. Adapters must enforce administrative capabilities, nonces, bounded batches and existing manual-translation protection. TranslatePress is the only supported built-in source in 0.5.0; no other importer is advertised as working. The Migration tab appears only for detected registered sources.
 
 == Changelog ==
+
+= 0.8.7 =
+* Reuse published post titles in matching Avada cards and preserve published translations when the rendered copy is missing or still a draft.
+* Show readable inventory text and the recorded post or menu-item IDs, and group identical translation rows on each results page.
+* Collect Avada links styled as buttons in the visual translation editor.
 
 = 0.8.6 =
 * Show readable source and translation text in the visual editor, with expandable sections for the active languages and a side-by-side desktop preview.

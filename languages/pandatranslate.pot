@@ -2067,3 +2067,15 @@ msgstr ""
 msgctxt "Page title"
 msgid "My account"
 msgstr ""
+
+#: includes/class-pandatranslate-text-admin.php
+msgid "Entries"
+msgstr ""
+
+#: includes/class-pandatranslate-text-admin.php
+msgid "Post IDs"
+msgstr ""
+
+#: includes/class-pandatranslate-text-admin.php
+msgid "Menu item ID"
+msgstr ""

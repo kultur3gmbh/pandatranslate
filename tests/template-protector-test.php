@@ -20,3 +20,15 @@ assert(strpos($injected,'<img src=x')===false&&strpos($injected,'&lt;img')!==fal
 assert(!PandaTranslate_Template_Protector::has_text('<a href="https://example.test">')&&!PandaTranslate_Template_Protector::has_text('<div><img alt="Alt text" src="image.png"></div>'));
 assert(PandaTranslate_Template_Protector::has_text('<div>Hello</div>'));
 echo "Builder structure, encoded image URLs, frozen attributes, injected markup and non-text fragment checks: ok\n";
+
+
+$source = '<p>Order <strong>%1$s</strong> is ready <a href="/shop">today</a>.</p>';
+$translation = '<p>Commande <strong>%1$s</strong> prête <a href="/shop">aujourd’hui</a>.</p>';
+$row = array( 'source_kind' => 'stored-template-html', 'source_html' => $source, 'translated_html' => $translation );
+$inventory = PandaTranslate_Template_Protector::inventory_view( $row );
+assert( false === strpos( $inventory['source'], '%1$s' ) && false === strpos( $inventory['translation'], '[[PT:' ) );
+assert( false === strpos( $inventory['translation'], '<a' ) && false !== strpos( $inventory['translation'], 'aujourd’hui' ) );
+$parts = array_map( static function ( $part ) { return $part['keep'] ?? $part['original']; }, $inventory['parts'] );
+$prepared = PandaTranslate_Template_Protector::prepare_row( $row );
+assert( $translation === PandaTranslate_Template_Protector::restore_prepared( implode( '', $parts ), $prepared ) );
+echo "Inventory shows readable text and retains template variables and link markup on save.\n";

@@ -15,44 +15,163 @@
     }
     function api(method, data) { return fetch(config.url + (method === 'GET' ? '?' + new URLSearchParams(data) : ''), {method: method, headers: {'Content-Type': 'application/json', 'X-WP-Nonce': config.nonce}, body: method === 'POST' ? JSON.stringify(data) : undefined}).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.message); return d; }); }); }
     function action(label, type, callback) { var b = document.createElement('button'); b.type = 'button'; b.className = 'contactpanda-large-action'; b.dataset.contactpandaAction = type; b.dataset.contactpandaActionMode = 'labelled'; b.textContent = label; b.onclick = callback; return b; }
+    function sourceDetails(row) {
+        var details = [];
+        if (row.source_details) details.push(row.source_details);
+        if (row.post_ids && row.post_ids.length) details.push(config.labels.postIds + ': ' + row.post_ids.join(', '));
+        if (row.menu_item_id) details.push(config.labels.menuItemId + ': ' + row.menu_item_id);
+        return details.join(' · ');
+    }
+    function encode(text) {
+        return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\[\[PT:/g, '&#91;[PT:');
+    }
     function edit(row) {
-        dialog.replaceChildren(); var form = document.createElement('form'), source = document.createElement('textarea'), target = document.createElement('textarea'), heading = document.createElement('h2'), close = action(config.labels.close, 'cancel', function () { dialog.close(); });
-        if(row.last_error){var error=document.createElement('p');error.setAttribute('role','status');error.textContent=config.labels.lastError+': '+row.last_error;form.appendChild(error);}
-        heading.textContent = config.labels.edit + (row.source_details ? ' · ' + row.source_details : ''); source.value = row.source_text; source.readOnly = true; target.value = row.translated_text;
-        [source,target].forEach(function (input,index) { input.rows=7; input.style.cssText='display:block;width:100%;box-sizing:border-box;'; var label=document.createElement('label');label.textContent=index?config.labels.translation:config.labels.source; label.appendChild(input);form.appendChild(label); });
+        dialog.replaceChildren();
+        var form = document.createElement('form'), heading = document.createElement('h2');
+        var close = action(config.labels.close, 'cancel', function () { dialog.close(); });
+        if (row.last_error) {
+            var error = document.createElement('p');
+            error.setAttribute('role', 'status');
+            error.textContent = config.labels.lastError + ': ' + row.last_error;
+            form.appendChild(error);
+        }
+        heading.textContent = config.labels.edit;
+        var detail = document.createElement('p');
+        detail.textContent = sourceDetails(row);
+        detail.hidden = !detail.textContent;
+        var source = document.createElement('textarea'), sourceLabel = document.createElement('label');
+        sourceLabel.textContent = config.labels.source;
+        source.value = row.source_text;
+        source.readOnly = true;
+        source.rows = 4;
+        source.style.cssText = 'display:block;width:100%;box-sizing:border-box;';
+        sourceLabel.append(source);
+        form.append(sourceLabel);
+        var fields = document.createElement('fieldset'), legend = document.createElement('legend');
+        legend.textContent = config.labels.translation;
+        fields.append(legend);
+        var inputs = row.editor_parts.map(function (part) {
+            if (Object.prototype.hasOwnProperty.call(part, 'keep')) return null;
+            var input = document.createElement('textarea');
+            input.value = part.text;
+            input.rows = part.text.length > 100 ? 3 : 1;
+            input.setAttribute('aria-label', config.labels.translation);
+            input.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin-bottom:6px;';
+            fields.append(input);
+            return input;
+        });
+        form.append(fields);
         var notice = document.createElement('p');
         notice.setAttribute('role', 'status');
         var save = action(config.labels.save, 'save', function () {
             var status = row.status;
-            if (status === 'untranslated' || (status === 'published' && !config.canPublish)) {
-                status = 'reviewed';
-            }
+            if (status === 'untranslated' || (status === 'published' && !config.canPublish)) status = 'reviewed';
             saveText(status);
         });
         var publish = action(config.labels.publish, 'publish', function () { saveText('published'); });
         function saveText(status) {
             save.disabled = publish.disabled = true;
             notice.textContent = '';
-            api('POST', {items: [{key: row.unit_key, language: row.target_language,
-                revision: row.revision, text: target.value, status: status}]})
-                .then(function (result) {
-                    if (!result[0].saved) throw new Error(result[0].error);
-                    dialog.close();
-                    load();
-                }).catch(function (error) {
-                    notice.textContent = error.message;
-                }).finally(function () { save.disabled = publish.disabled = false; });
+            var item = {key: row.unit_key, language: row.target_language, revision: row.revision, status: status};
+            var changed = inputs.some(function (input, index) { return input && input.value !== row.editor_parts[index].text; });
+            if (changed) item.text = row.editor_parts.map(function (part, index) {
+                if (!inputs[index]) return part.keep;
+                return inputs[index].value === part.text ? part.original : encode(inputs[index].value);
+            }).join('');
+            api('POST', {items: [item]}).then(function (result) {
+                if (!result[0].saved) throw new Error(result[0].error);
+                dialog.close();
+                load();
+            }).catch(function (error) {
+                notice.textContent = error.message;
+            }).finally(function () { save.disabled = publish.disabled = false; });
         }
-        form.appendChild(save);
-        if (config.canPublish && row.status !== 'published') form.appendChild(publish);
-        form.appendChild(notice);
-        dialog.append(close, heading, form);
+        form.append(save);
+        if (config.canPublish && row.status !== 'published') form.append(publish);
+        form.append(notice);
+        dialog.append(close, heading, detail, form);
         ContactPandaAdminUI.enhance(dialog);
         dialog.showModal();
     }
-    function load() { var version=++generation; var query=Object.fromEntries(new FormData(filters));query.offset=offset;api('GET',query).then(function (data) {if(version!==generation)return;rows=data;body.replaceChildren();data.forEach(function(row,index){var tr=document.createElement('tr'),check=document.createElement('input');check.type='checkbox';check.dataset.index=index;check.setAttribute('aria-label',config.labels.select+': '+row.source_text.slice(0,80));var first=document.createElement('td');first.appendChild(check);tr.appendChild(first);[row.source_text+(row.source_details?'\n'+row.source_details:''),row.translated_text,config.statusLabels[row.status] || row.status].forEach(function(text){var td=document.createElement('td');td.textContent=text;td.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-width:30vw;';tr.appendChild(td);});var last=document.createElement('td');var editButton=action(config.labels.edit,'edit',function(){edit(row);});editButton.className='contactpanda-list-action';editButton.dataset.contactpandaActionMode='icon';editButton.setAttribute('aria-label',config.labels.edit);editButton.title=config.labels.edit;editButton.textContent='';last.appendChild(editButton);tr.appendChild(last);body.appendChild(tr);});document.querySelector('[data-text-prev]').disabled=offset===0;document.querySelector('[data-text-next]').disabled=data.length<50;document.querySelector('[data-text-all]').checked=false;ContactPandaAdminUI.enhance(body);}).catch(function(e){message.textContent=e.message;}); }
+    function cell(tr, value) {
+        var td = document.createElement('td');
+        td.textContent = value;
+        td.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;max-width:30vw;';
+        tr.append(td);
+        return td;
+    }
+    function renderRow(index, compact) {
+        var row = rows[index], tr = document.createElement('tr'), check = document.createElement('input');
+        check.type = 'checkbox';
+        check.dataset.index = index;
+        check.setAttribute('aria-label', config.labels.select + ': ' + row.source_text.slice(0, 80));
+        cell(tr, '').append(check);
+        var details = sourceDetails(row);
+        cell(tr, compact && details ? details : row.source_text + (details ? '\n' + details : ''));
+        cell(tr, compact ? '' : row.translated_text);
+        cell(tr, compact ? '' : config.statusLabels[row.status] || row.status);
+        var editButton = action(config.labels.edit, 'edit', function () { edit(row); });
+        editButton.className = 'contactpanda-list-action';
+        editButton.dataset.contactpandaActionMode = 'icon';
+        editButton.setAttribute('aria-label', config.labels.edit);
+        editButton.title = config.labels.edit;
+        editButton.textContent = '';
+        cell(tr, '').append(editButton);
+        return tr;
+    }
+    function renderRows() {
+        body.replaceChildren();
+        var groups = new Map();
+        rows.forEach(function (row, index) {
+            var key = ['page', 'dynamic'].includes(row.source_kind) ? JSON.stringify([row.target_language, row.source_kind, row.source_domain, row.source_hash, row.translated_html, row.status, row.last_error]) : index;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(index);
+        });
+        groups.forEach(function (indices) {
+            if (indices.length === 1) {
+                body.append(renderRow(indices[0], false));
+                return;
+            }
+            var first = rows[indices[0]], tr = document.createElement('tr'), details = document.createElement('details');
+            var summary = document.createElement('summary');
+            summary.textContent = first.source_text + ' · ' + config.labels.entries + ' ' + indices.length;
+            details.append(summary);
+            cell(tr, '');
+            cell(tr, '').append(details);
+            cell(tr, first.translated_text);
+            cell(tr, config.statusLabels[first.status] || first.status);
+            cell(tr, '');
+            body.append(tr);
+            var members = indices.map(function (index) {
+                var row = renderRow(index, true);
+                row.hidden = true;
+                body.append(row);
+                return row;
+            });
+            details.addEventListener('toggle', function () {
+                members.forEach(function (row) {
+                    row.hidden = !details.open;
+                    if (row.hidden) row.querySelector('input').checked = false;
+                });
+                document.querySelector('[data-text-all]').checked = false;
+            });
+        });
+        ContactPandaAdminUI.enhance(body);
+    }
+    function load() {
+        var version = ++generation, query = Object.fromEntries(new FormData(filters));
+        query.offset = offset;
+        api('GET', query).then(function (data) {
+            if (version !== generation) return;
+            rows = data;
+            renderRows();
+            document.querySelector('[data-text-prev]').disabled = offset === 0;
+            document.querySelector('[data-text-next]').disabled = data.length < 50;
+            document.querySelector('[data-text-all]').checked = false;
+        }).catch(function (error) { if (version === generation) message.textContent = error.message; });
+    }
     if (!config.canPublish) document.querySelector('[data-text-publish]').hidden = true;
     filters.onsubmit=function(e){e.preventDefault();offset=0;load();};document.querySelector('[data-text-prev]').onclick=function(){offset=Math.max(0,offset-50);load();};document.querySelector('[data-text-next]').onclick=function(){offset+=50;load();};
-    document.querySelector('[data-text-all]').onchange=function(){var checked=this.checked;body.querySelectorAll('input[type=checkbox]').forEach(function(n){n.checked=checked;});};
+    document.querySelector('[data-text-all]').onchange=function(){var checked=this.checked;body.querySelectorAll('tr:not([hidden]) input[type=checkbox]').forEach(function(n){n.checked=checked;});};
     document.querySelector('[data-text-publish]').onclick=function(){var button=this,items=Array.from(body.querySelectorAll('input:checked')).map(function(n){var r=rows[Number(n.dataset.index)];return{key:r.unit_key,language:r.target_language,revision:r.revision,status:'published'};});if(!items.length)return;button.disabled=true;api('POST',{items:items}).then(function(result){message.textContent=result.every(function(r){return r.saved;})?config.labels.saved:result.filter(function(r){return !r.saved;}).map(function(r){return r.error;}).join(' ');load();}).catch(function(e){message.textContent=e.message;}).finally(function(){button.disabled=false;});}; load();
 }());

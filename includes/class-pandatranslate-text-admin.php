@@ -14,7 +14,9 @@ final class PandaTranslate_Text_Admin {
 	}
 	public static function listing( $request ) {
 		$filters = array(); foreach ( array( 'language', 'status', 'query', 'source_kind', 'source_domain', 'offset' ) as $key ) $filters[$key] = $request[$key] ?? ''; $filters['limit'] = 50;
-		$rows = ( new PandaTranslate_Repository() )->list_rows( $filters );
+		$repository = new PandaTranslate_Repository();
+		$rows = $repository->list_rows( $filters );
+		$contexts = $repository->contexts_for_keys( array_column( $rows, 'unit_key' ) );
 		$javascript = (array) get_option( PandaTranslate_JavaScript_Inventory::OPTION, array() );
 		foreach ( $rows as &$row ) { $entry = $javascript[$row['unit_key']] ?? null; $row['source_details'] = '';
 			if ( in_array( $row['source_kind'], array( 'stored-template-text', 'stored-template-html' ), true ) ) {
@@ -34,7 +36,14 @@ final class PandaTranslate_Text_Admin {
 					$row['source_details'] .= ( $context ? ' · ' : '' ) . sprintf( __( 'Plural form: %1$s (example: %2$s)', 'pandatranslate' ), $entry['category'], $sample );
 				}
 			}
-			$row['revision'] = PandaTranslate_Repository::revision( $row ); $row['source_text'] = PandaTranslate_Template_Protector::prepare_row( $row )['text']; $row['translated_text'] = PandaTranslate_Template_Protector::prepare_row( array_merge( $row, array( 'source_html' => $row['translated_html'] ) ) )['text']; }
+			$row['revision'] = PandaTranslate_Repository::revision( $row );
+			$view = PandaTranslate_Template_Protector::inventory_view( $row );
+			$row['source_text'] = $view['source'];
+			$row['translated_text'] = $view['translation'];
+			$row['editor_parts'] = $view['parts'];
+			$row['post_ids'] = $contexts[ $row['unit_key'] ] ?? array();
+			$row['menu_item_id'] = 'menu' === $row['source_kind'] ? absint( $row['source_domain'] ) : 0;
+		}
 		return rest_ensure_response( $rows );
 	}
 	public static function save( $request ) {
@@ -75,7 +84,7 @@ final class PandaTranslate_Text_Admin {
 			'reviewed' => __( 'Reviewed', 'pandatranslate' ),
 			'published' => __( 'Published', 'pandatranslate' ),
 		);
-		wp_localize_script( 'pandatranslate-texts', 'PandaTranslateTexts', array( 'url' => rest_url( 'pandatranslate/v1/texts' ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'canCollect' => current_user_can( 'manage_options' ), 'canPublish' => current_user_can( 'publish_posts' ) || current_user_can( 'manage_options' ), 'statusLabels' => $status_labels, 'labels' => array( 'close' => __( 'Close', 'pandatranslate' ), 'publish' => __( 'Publish', 'pandatranslate' ), 'select' => __( 'Select', 'pandatranslate' ), 'edit' => __( 'Edit translation', 'pandatranslate' ), 'save' => __( 'Save translation', 'pandatranslate' ), 'source' => __( 'Source', 'pandatranslate' ), 'translation' => __( 'Translation', 'pandatranslate' ), 'lastError' => __( 'Last translation error', 'pandatranslate' ), 'failed' => __( 'The translation could not be saved.', 'pandatranslate' ), 'saved' => __( 'Saved.', 'pandatranslate' ), 'collect' => __( 'Collect plugin and theme texts', 'pandatranslate' ), 'resume' => __( 'Resume text collection', 'pandatranslate' ), 'pause' => __( 'Pause text collection', 'pandatranslate' ), 'collected' => __( 'Text collection completed.', 'pandatranslate' ), 'collectionProgress' => /* translators: %1$d: processed files, %2$d: total files, %3$d: newly collected texts, %4$d: errors. */
+		wp_localize_script( 'pandatranslate-texts', 'PandaTranslateTexts', array( 'url' => rest_url( 'pandatranslate/v1/texts' ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'canCollect' => current_user_can( 'manage_options' ), 'canPublish' => current_user_can( 'publish_posts' ) || current_user_can( 'manage_options' ), 'statusLabels' => $status_labels, 'labels' => array( 'close' => __( 'Close', 'pandatranslate' ), 'publish' => __( 'Publish', 'pandatranslate' ), 'select' => __( 'Select', 'pandatranslate' ), 'edit' => __( 'Edit translation', 'pandatranslate' ), 'save' => __( 'Save translation', 'pandatranslate' ), 'source' => __( 'Source', 'pandatranslate' ), 'translation' => __( 'Translation', 'pandatranslate' ), 'lastError' => __( 'Last translation error', 'pandatranslate' ), 'entries' => __( 'Entries', 'pandatranslate' ), 'postIds' => __( 'Post IDs', 'pandatranslate' ), 'menuItemId' => __( 'Menu item ID', 'pandatranslate' ), 'failed' => __( 'The translation could not be saved.', 'pandatranslate' ), 'saved' => __( 'Saved.', 'pandatranslate' ), 'collect' => __( 'Collect plugin and theme texts', 'pandatranslate' ), 'resume' => __( 'Resume text collection', 'pandatranslate' ), 'pause' => __( 'Pause text collection', 'pandatranslate' ), 'collected' => __( 'Text collection completed.', 'pandatranslate' ), 'collectionProgress' => /* translators: %1$d: processed files, %2$d: total files, %3$d: newly collected texts, %4$d: errors. */
 		__( 'Files: %1$d / %2$d · New texts: %3$d · Errors: %4$d', 'pandatranslate' ) ) ) );
 		echo '<div class="wrap contactpanda-wrap pandatranslate-text-admin"><h1>' . esc_html__( 'Translation texts', 'pandatranslate' ) . '</h1>';
 		echo '<div class="pandatranslate-text-collection" data-text-collection>';

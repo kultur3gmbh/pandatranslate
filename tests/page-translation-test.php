@@ -57,6 +57,17 @@ $repository->row = array( 'status'=>'published', 'translated_html'=>'Page-specif
 check( true, false !== strpos( $plugin->transform_page( $html ), 'Page-specific manual text' ) );
 echo "page integration: migrated output, builder layout, no visitor writes, manual override, unpublished draft protection and editor reuse: ok\n";
 
+$repository->corrected = false;
+$repository->row = array( 'status'=>'published', 'translated_html'=>'Hallo Welt', 'provider'=>'api:google' );
+check( true, strpos( $plugin->transform_page( $html ), '>Hello world<' ) !== false );
+$repository->row['provider'] = 'manual';
+check( true, strpos( $plugin->transform_page( $html ), '>Hallo Welt<' ) !== false );
+$repository->row = array( 'status'=>'automatic', 'translated_html'=>'Draft copy', 'provider'=>'api:google' );
+$published = $plugin->transform_page( $html );
+check( true, strpos( $published, '>Hello world<' ) !== false );
+check( false, strpos( $published, 'Draft copy' ) !== false );
+echo "A published machine-generated copy of the original can use the existing translation; manual text stays authoritative\n";
+
 $raw_script = "const symbols={EUR:'€',GBP:'£'};const label='Währung ✓';const markup='<span>ä &amp; β</span>';";
 $raw_style = '.price:after{content:"€ ✓"}.icon{background:url("/größe.svg")}';
 $raw_page = '<!doctype html><html><head><style>'.$raw_style.'</style><script nonce="test">'.$raw_script.'</script><script type="application/ld+json">{"name":"Österreich €"}</script></head><body><p>Hallo Welt</p></body></html>';

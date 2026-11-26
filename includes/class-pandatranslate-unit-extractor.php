@@ -3,7 +3,7 @@ defined( 'ABSPATH' ) || exit;
 require_once __DIR__ . '/class-pandatranslate-html.php';
 
 final class PandaTranslate_Unit_Extractor {
-	private $selector = '//p|//h1|//h2|//h3|//h4|//h5|//h6|//li|//td|//th|//button|//a[@role="button"]|//input[@type="submit"]|//label/span[not(*)]';
+	private $selector = '//p|//h1|//h2|//h3|//h4|//h5|//h6|//li|//td|//th|//button|//a[@role="button" or contains(concat(" ",normalize-space(@class)," ")," fusion-button ")]|//input[@type="submit"]|//label/span[not(*)]';
 
 	public function transform( $html, callable $resolver, $context = '', $collect_only = false ) {
 		if ( ! class_exists( 'DOMDocument' ) || false === stripos( (string) $html, '<' ) ) return $html;
@@ -44,7 +44,7 @@ final class PandaTranslate_Unit_Extractor {
 				}, $path );
 				if ( $legacy_path !== $path ) $unit['toolbar_key'] = hash( 'sha256', $context . '|' . $legacy_path . '|' . $source );
 			}
-			$replacement = call_user_func( $resolver, $unit );
+			$replacement = $resolver( $unit, $node );
 			if ( $collect_only ) continue;
 			$node->setAttribute( 'data-pandatranslate-unit', $key );
 			$node->setAttribute( 'data-pandatranslate-source-hash', $unit['source_hash'] );

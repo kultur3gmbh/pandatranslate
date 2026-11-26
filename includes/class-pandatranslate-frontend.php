@@ -61,6 +61,34 @@ final class PandaTranslate_Frontend {
 		if ( isset( $attributes['href'] ) ) $attributes['href'] = self::localize_url( $attributes['href'], self::current_language() );
 		return $attributes;
 	}
+
+	/** Avada cards can print linked titles without calling WordPress's title filter. */
+	public static function structured_builder_heading( $heading, $language, $allow_legacy = true ) {
+		if ( ! $heading instanceof DOMElement || ! preg_match( '/^h[1-6]$/', $heading->nodeName ) || ! preg_match( '/(?:^|\s)fusion-title-heading(?:\s|$)/', $heading->getAttribute( 'class' ) ) || ! is_callable( array( 'PandaTranslate_SEO_Extensions', 'content_value' ) ) ) return null;
+		$link = null;
+		foreach ( $heading->childNodes as $child ) {
+			if ( ! $child instanceof DOMElement ) continue;
+			if ( $link || 'a' !== $child->nodeName || $child->getElementsByTagName( '*' )->length ) return null;
+			$link = $child;
+		}
+		if ( ! $link || trim( $heading->textContent ) !== trim( $link->textContent ) ) return null;
+		$href = $link->getAttribute( 'href' );
+		$url = wp_parse_url( $href );
+		$home = wp_parse_url( home_url( '/' ) );
+		if ( empty( $url['path'] ) || ( ! empty( $url['host'] ) && strcasecmp( $url['host'], $home['host'] ) ) || ( isset( $url['scheme'] ) && ! in_array( $url['scheme'], array( 'http', 'https' ), true ) ) ) return null;
+		$path = PandaTranslate_Routing::original_path( $href );
+		if ( ! $path ) return null;
+		$original = home_url( '/' . $path . ( isset( $url['query'] ) ? '?' . $url['query'] : '' ) );
+		if ( ! array_key_exists( $original, self::$post_ids ) ) self::$post_ids[ $original ] = url_to_postid( $original );
+		$post = self::$post_ids[ $original ] ? get_post( self::$post_ids[ $original ] ) : null;
+		if ( ! $post || 'publish' !== $post->post_status || '' !== $post->post_password || ! is_post_type_viewable( $post->post_type ) ) return null;
+		$translation = (string) get_post_meta( $post->ID, '_pandatranslate_content_title_' . $language, true );
+		if ( '' === $translation && $allow_legacy ) $translation = PandaTranslate_SEO_Extensions::content_value( $post->ID, 'title', $language );
+		if ( '' === $translation || ( ! PandaTranslate_Translation_Memory::unchanged( trim( $link->textContent ), $post->post_title ) && ! PandaTranslate_Translation_Memory::unchanged( trim( $link->textContent ), $translation ) ) ) return null;
+		$copy = $link->cloneNode( false );
+		$copy->appendChild( $heading->ownerDocument->createTextNode( html_entity_decode( $translation, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+		return $heading->ownerDocument->saveHTML( $copy );
+	}
 	private static function home_path() { return rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' ); }
 	private static function relative_path( $path ) {
 		$home = self::home_path();

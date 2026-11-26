@@ -28,6 +28,18 @@ final class PandaTranslate_Inline_Protector {
 	public static function editor_view( $source_html, $translated_html ) {
 		$source = self::protect( $source_html );
 		$current = '' !== $translated_html ? self::protect( $translated_html ) : $source;
+		$visible_source = preg_replace( '~<br\s*/?>~i', "\n", $source_html );
+		return array(
+			'source' => html_entity_decode( wp_strip_all_tags( $visible_source ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
+			'text' => self::map_editor_text( $source, $current, $translated_html ),
+			'preview_tokens' => array_map( static function ( $token ) {
+				return wp_kses( $token, self::allowed_html() );
+			}, $source['tokens'] ),
+		);
+	}
+
+	/** Reuse the source's token identities for an existing translation. */
+	public static function map_editor_text( array $source, array $current, $translated_html ) {
 		$available = $source['tokens'];
 		$mapping = array();
 		foreach ( $current['tokens'] as $token => $value ) {
@@ -53,14 +65,7 @@ final class PandaTranslate_Inline_Protector {
 			}
 			$text = implode( '', $parts );
 		}
-		$visible_source = preg_replace( '~<br\s*/?>~i', "\n", $source_html );
-		return array(
-			'source' => html_entity_decode( wp_strip_all_tags( $visible_source ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
-			'text' => wp_strip_all_tags( $text ),
-			'preview_tokens' => array_map( static function ( $token ) {
-				return wp_kses( $token, self::allowed_html() );
-			}, $source['tokens'] ),
-		);
+		return wp_strip_all_tags( $text );
 	}
 
 	public static function restore( $translated, array $tokens ) {

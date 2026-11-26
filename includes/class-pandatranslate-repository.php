@@ -121,6 +121,19 @@ final class PandaTranslate_Repository {
 		return $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A );
 	}
 
+	/** Return all recorded post associations for one inventory page. */
+	public function contexts_for_keys( array $keys ) {
+		if ( ! $keys ) return array();
+		global $wpdb;
+		$sql = 'SELECT unit_key, post_id FROM %i WHERE unit_key IN (' . implode( ',', array_fill( 0, count( $keys ), '%s' ) ) . ') ORDER BY post_id';
+		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- One batched read of the plugin-owned relation; only fixed placeholders are generated.
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, array_merge( array( $wpdb->prefix . 'pandatranslate_contexts' ), $keys ) ), ARRAY_A );
+		$contexts = array();
+		foreach ( $rows as $row ) $contexts[ $row['unit_key'] ][] = (int) $row['post_id'];
+		return $contexts;
+	}
+
+
 	/** Content fingerprint, independent of the database's second-resolution timestamp. */
 	public static function revision( array $row ) {
 		$values = array();
