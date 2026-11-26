@@ -2082,3 +2082,35 @@ msgstr "Identifiants des contenus"
 #: includes/class-pandatranslate-text-admin.php
 msgid "Menu item ID"
 msgstr "Identifiant de l’élément de menu"
+
+#. translators: %s: target language code.
+#: includes/class-pandatranslate-text-admin.php:131
+#, php-format
+msgid "Publish all translation drafts for %s, including those outside the current filters? Keep this tab open until the action finishes."
+msgstr "Publier tous les brouillons de traduction pour %s, y compris ceux hors des filtres actuels ? Laisser cet onglet ouvert jusqu’à la fin."
+
+#: includes/class-pandatranslate-text-admin.php:132
+msgid "Publishing translation drafts…"
+msgstr "Publication des brouillons de traduction…"
+
+#: includes/class-pandatranslate-text-admin.php:133
+msgid "Draft publishing complete."
+msgstr "Publication des brouillons terminée."
+
+#. translators: %1$d: published drafts, %2$d: drafts that could not be published.
+#: includes/class-pandatranslate-text-admin.php:135
+#, php-format
+msgid "%1$d published · %2$d need review"
+msgstr "%1$d publiés · %2$d à vérifier"
+
+#: includes/class-pandatranslate-text-admin.php:147
+msgid "Unpublished drafts"
+msgstr "Brouillons non publiés"
+
+#: includes/class-pandatranslate-text-admin.php:152
+msgid "Publish all drafts for this language"
+msgstr "Publier tous les brouillons de cette langue"
+
+#: includes/class-pandatranslate-text-admin.php:83
+msgid "Select an active translation language."
+msgstr "Sélectionner une langue de traduction active."

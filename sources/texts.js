@@ -105,15 +105,20 @@
 			step();
 		};
 	}
-	function api(method, data) {
-		return fetch(config.url + (method === 'GET' ? '?' + new URLSearchParams(data) : ''), {
+	function api(method, data, endpoint = config.url) {
+		var url = new URL(endpoint, window.location.href);
+		if (method === 'GET')
+			Object.entries(data).forEach(function (entry) {
+				url.searchParams.set(entry[0], entry[1]);
+			});
+		return fetch(url, {
 			method: method,
 			headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': config.nonce },
 			body: method === 'POST' ? JSON.stringify(data) : undefined,
-		}).then(function (r) {
-			return r.json().then(function (d) {
-				if (!r.ok) throw new Error(d.message);
-				return d;
+		}).then(function (response) {
+			return response.json().then(function (result) {
+				if (!response.ok) throw new Error(result.message);
+				return result;
 			});
 		});
 	}
@@ -331,6 +336,62 @@
 			.catch(function (error) {
 				if (version === generation) message.textContent = error.message;
 			});
+	}
+	var bulkPublish = document.querySelector('[data-text-publish-drafts]');
+	if (bulkPublish) {
+		var languageFilter = filters.elements.namedItem('language');
+		var progress = document.querySelector('[data-text-publish-progress]');
+		bulkPublish.onclick = async function () {
+			var language = languageFilter.value;
+			if (!language) return;
+			var languageName =
+				languageFilter.selectedOptions[0].dataset.languageName || language.toUpperCase();
+			if (!window.confirm(config.bulkLabels.confirm.replace('%s', languageName))) return;
+			var request = { language: language, cursor: 0 };
+			var published = 0,
+				remaining = 0,
+				errors = new Map();
+			function showStatus(label) {
+				var counts = config.bulkLabels.counts
+					.replace('%1$d', published.toLocaleString())
+					.replace('%2$d', remaining.toLocaleString());
+				progress.textContent = languageName + ' · ' + label + ' ' + counts;
+			}
+			bulkPublish.disabled = true;
+			progress.hidden = false;
+			showStatus(config.bulkLabels.working);
+			try {
+				var result;
+				do {
+					result = await api('POST', request, config.bulkUrl);
+					published += result.published;
+					Object.entries(result.errors).forEach(function (entry) {
+						remaining += entry[1];
+						errors.set(entry[0], (errors.get(entry[0]) || 0) + entry[1]);
+					});
+					request.cursor = result.cursor;
+					request.through = result.through;
+					showStatus(config.bulkLabels.working);
+				} while (!result.done);
+				showStatus(config.bulkLabels.finished);
+				if (errors.size) {
+					progress.append(
+						' ' +
+							Array.from(errors, function (entry) {
+								return entry[0] + ' (' + entry[1].toLocaleString() + ')';
+							}).join(' · '),
+					);
+				}
+			} catch (error) {
+				showStatus(error.message);
+			} finally {
+				bulkPublish.disabled = false;
+				if (languageFilter.value === language) {
+					offset = 0;
+					load();
+				}
+			}
+		};
 	}
 	if (!config.canPublish) document.querySelector('[data-text-publish]').hidden = true;
 	filters.onsubmit = function (e) {

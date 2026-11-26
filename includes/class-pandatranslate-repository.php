@@ -5,6 +5,7 @@ final class PandaTranslate_Repository {
 	const SCHEMA_VERSION = 4;
 	const TABLE_SUFFIX = 'pandatranslate_units';
 	const STATUSES = array( 'untranslated', 'automatic', 'reviewed', 'published' );
+	private const DRAFTS = "status IN ('automatic', 'reviewed') AND source_kind <> 'technical'";
 
 	public static function table() { global $wpdb; return $wpdb->prefix . self::TABLE_SUFFIX; }
 
@@ -109,6 +110,7 @@ final class PandaTranslate_Repository {
 		$where = array( '1=1' ); $args = array( self::table() );
 		if ( ! empty( $filters['language'] ) ) { $where[] = 'target_language = %s'; $args[] = sanitize_key( $filters['language'] ); }
 		if ( ! empty( $filters['status'] ) && in_array( $filters['status'], self::STATUSES, true ) ) { $where[] = 'status = %s'; $args[] = $filters['status']; }
+		if ( 'drafts' === ( $filters['status'] ?? '' ) ) $where[] = self::DRAFTS;
 		if ( 'failed' === ( $filters['status'] ?? '' ) ) $where[] = "last_error IS NOT NULL AND TRIM(last_error) <> ''";
 		if ( ! empty( $filters['post_id'] ) ) { $where[] = 'unit_key IN (SELECT unit_key FROM %i WHERE post_id = %d)'; $args[] = $wpdb->prefix . 'pandatranslate_contexts'; $args[] = absint( $filters['post_id'] ); }
 		if ( ! empty( $filters['query'] ) ) { $where[] = '(source_html LIKE %s OR translated_html LIKE %s)'; $search = '%' . $wpdb->esc_like( substr( (string) $filters['query'], 0, 200 ) ) . '%'; $args[] = $search; $args[] = $search; }
@@ -119,6 +121,20 @@ final class PandaTranslate_Repository {
 		$args[] = $limit; $args[] = $offset;
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- SQL is assembled only from fixed clauses and generated placeholder lists; table names use %i and all values are bound below. Plugin-owned translation tables require wpdb. Reads must reflect the current edit revision; writes use the atomic compare-and-swap or wpdb value binding, without a stale persistent object cache.
 		return $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A );
+	}
+
+	/** Process a bounded ID range so publishing one page cannot shift the next page. */
+	public function draft_batch( $language, $cursor, $through ) {
+		global $wpdb;
+		if ( null === $through ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the current high-water mark for the plugin-owned inventory.
+			$through = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', self::table() ) );
+			if ( $wpdb->last_error ) return new WP_Error( 'pandatranslate_database', __( 'The translation could not be saved.', 'pandatranslate' ), array( 'status' => 500 ) );
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- The draft predicate is a fixed clause shared with the inventory filter.
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM %i WHERE target_language = %s AND id > %d AND id <= %d AND " . self::DRAFTS . " ORDER BY id LIMIT 101", self::table(), $language, $cursor, $through ), ARRAY_A );
+		if ( $wpdb->last_error ) return new WP_Error( 'pandatranslate_database', __( 'The translation could not be saved.', 'pandatranslate' ), array( 'status' => 500 ) );
+		return array( 'rows' => array_slice( $rows, 0, 100 ), 'through' => $through, 'done' => count( $rows ) <= 100 );
 	}
 
 	/** Return all recorded post associations for one inventory page. */

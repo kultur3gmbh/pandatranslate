@@ -13,7 +13,20 @@
             function step() { fetch(config.url + '/collect', {method:'POST',headers:{'Content-Type':'application/json','X-WP-Nonce':config.nonce},body:JSON.stringify({job:job})}).then(function(r){return r.json().then(function(d){if(!r.ok){var error=new Error(d.message);error.code=d.code;throw error;}return d;});}).then(function(data){job=data.job;try{sessionStorage.setItem(storageKey,job);}catch(e){}message.textContent=config.labels.collectionProgress.replace('%1$d',data.processed).replace('%2$d',data.total).replace('%3$d',data.created).replace('%4$d',data.errors);if(data.done){running=false;job='';try{sessionStorage.removeItem(storageKey);}catch(e){}message.textContent=config.labels.collected+' '+message.textContent;collect.textContent=config.labels.collect;load();}if(running)step();else{collect.disabled=false;pause.hidden=true;}}).catch(function(e){running=false;message.textContent=e.message;collect.disabled=false;pause.hidden=true;if(e.code==='pandatranslate_inventory_expired'){job='';try{sessionStorage.removeItem(storageKey);}catch(ignored){}}collect.textContent=job?config.labels.resume:config.labels.collect;}); } step();
         };
     }
-    function api(method, data) { return fetch(config.url + (method === 'GET' ? '?' + new URLSearchParams(data) : ''), {method: method, headers: {'Content-Type': 'application/json', 'X-WP-Nonce': config.nonce}, body: method === 'POST' ? JSON.stringify(data) : undefined}).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.message); return d; }); }); }
+    function api(method, data, endpoint = config.url) {
+        var url = new URL(endpoint, window.location.href);
+        if (method === 'GET') Object.entries(data).forEach(function (entry) { url.searchParams.set(entry[0], entry[1]); });
+        return fetch(url, {
+            method: method,
+            headers: {'Content-Type': 'application/json', 'X-WP-Nonce': config.nonce},
+            body: method === 'POST' ? JSON.stringify(data) : undefined
+        }).then(function (response) {
+            return response.json().then(function (result) {
+                if (!response.ok) throw new Error(result.message);
+                return result;
+            });
+        });
+    }
     function action(label, type, callback) { var b = document.createElement('button'); b.type = 'button'; b.className = 'contactpanda-large-action'; b.dataset.contactpandaAction = type; b.dataset.contactpandaActionMode = 'labelled'; b.textContent = label; b.onclick = callback; return b; }
     function sourceDetails(row) {
         var details = [];
@@ -169,6 +182,55 @@
             document.querySelector('[data-text-next]').disabled = data.length < 50;
             document.querySelector('[data-text-all]').checked = false;
         }).catch(function (error) { if (version === generation) message.textContent = error.message; });
+    }
+    var bulkPublish = document.querySelector('[data-text-publish-drafts]');
+    if (bulkPublish) {
+        var languageFilter = filters.elements.namedItem('language');
+        var progress = document.querySelector('[data-text-publish-progress]');
+        bulkPublish.onclick = async function () {
+            var language = languageFilter.value;
+            if (!language) return;
+            var languageName = languageFilter.selectedOptions[0].dataset.languageName || language.toUpperCase();
+            if (!window.confirm(config.bulkLabels.confirm.replace('%s', languageName))) return;
+            var request = {language: language, cursor: 0};
+            var published = 0, remaining = 0, errors = new Map();
+            function showStatus(label) {
+                var counts = config.bulkLabels.counts.replace('%1$d', published.toLocaleString())
+                    .replace('%2$d', remaining.toLocaleString());
+                progress.textContent = languageName + ' · ' + label + ' ' + counts;
+            }
+            bulkPublish.disabled = true;
+            progress.hidden = false;
+            showStatus(config.bulkLabels.working);
+            try {
+                var result;
+                do {
+                    result = await api('POST', request, config.bulkUrl);
+                    published += result.published;
+                    Object.entries(result.errors).forEach(function (entry) {
+                        remaining += entry[1];
+                        errors.set(entry[0], (errors.get(entry[0]) || 0) + entry[1]);
+                    });
+                    request.cursor = result.cursor;
+                    request.through = result.through;
+                    showStatus(config.bulkLabels.working);
+                } while (!result.done);
+                showStatus(config.bulkLabels.finished);
+                if (errors.size) {
+                    progress.append(' ' + Array.from(errors, function (entry) {
+                        return entry[0] + ' (' + entry[1].toLocaleString() + ')';
+                    }).join(' · '));
+                }
+            } catch (error) {
+                showStatus(error.message);
+            } finally {
+                bulkPublish.disabled = false;
+                if (languageFilter.value === language) {
+                    offset = 0;
+                    load();
+                }
+            }
+        };
     }
     if (!config.canPublish) document.querySelector('[data-text-publish]').hidden = true;
     filters.onsubmit=function(e){e.preventDefault();offset=0;load();};document.querySelector('[data-text-prev]').onclick=function(){offset=Math.max(0,offset-50);load();};document.querySelector('[data-text-next]').onclick=function(){offset+=50;load();};

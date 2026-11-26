@@ -2083,3 +2083,35 @@ msgstr "ID dei contenuti"
 #: includes/class-pandatranslate-text-admin.php
 msgid "Menu item ID"
 msgstr "ID della voce di menu"
+
+#. translators: %s: target language code.
+#: includes/class-pandatranslate-text-admin.php:131
+#, php-format
+msgid "Publish all translation drafts for %s, including those outside the current filters? Keep this tab open until the action finishes."
+msgstr "Pubblicare tutte le bozze di traduzione per %s, comprese quelle escluse dai filtri attuali? Lasciare aperta questa scheda fino al termine."
+
+#: includes/class-pandatranslate-text-admin.php:132
+msgid "Publishing translation drafts…"
+msgstr "Pubblicazione delle bozze di traduzione…"
+
+#: includes/class-pandatranslate-text-admin.php:133
+msgid "Draft publishing complete."
+msgstr "Pubblicazione delle bozze completata."
+
+#. translators: %1$d: published drafts, %2$d: drafts that could not be published.
+#: includes/class-pandatranslate-text-admin.php:135
+#, php-format
+msgid "%1$d published · %2$d need review"
+msgstr "%1$d pubblicate · %2$d da verificare"
+
+#: includes/class-pandatranslate-text-admin.php:147
+msgid "Unpublished drafts"
+msgstr "Bozze non pubblicate"
+
+#: includes/class-pandatranslate-text-admin.php:152
+msgid "Publish all drafts for this language"
+msgstr "Pubblica tutte le bozze di questa lingua"
+
+#: includes/class-pandatranslate-text-admin.php:83
+msgid "Select an active translation language."
+msgstr "Selezionare una lingua di traduzione attiva."
