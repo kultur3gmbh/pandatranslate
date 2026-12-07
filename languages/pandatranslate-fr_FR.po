@@ -2114,3 +2114,7 @@ msgstr "Publier tous les brouillons de cette langue"
 #: includes/class-pandatranslate-text-admin.php:83
 msgid "Select an active translation language."
 msgstr "Sélectionner une langue de traduction active."
+
+#: includes/class-pandatranslate-plugin.php:951
+msgid "Discard unsaved translation changes?"
+msgstr "Abandonner les modifications non enregistrées de la traduction ?"

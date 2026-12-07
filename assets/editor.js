@@ -14,6 +14,7 @@
 	shell.setAttribute('translate', 'no');
 	shell.innerHTML =
 		'<header><h2></h2><button type="button" class="pandatranslate-close contactpanda-list-action"><span class="dashicons dashicons-no-alt" aria-hidden="true"></span></button></header>' +
+		'<button type="button" class="pandatranslate-pick-content contactpanda-large-action" data-contactpanda-action="edit" data-contactpanda-action-mode="labelled"></button>' +
 		'<p data-preview></p><label class="pandatranslate-editor-api"><span></span><select></select></label>' +
 		'<button type="button" class="contactpanda-large-action pandatranslate-button pandatranslate-page-button" data-automatic-page><span class="dashicons dashicons-translation" aria-hidden="true"></span><span></span></button>' +
 		'<section class="pandatranslate-page-progress" hidden><strong data-progress-title></strong><span data-progress-count></span><span class="pandatranslate-progress-track"><i data-progress-bar></i></span><small data-progress-detail></small></section>' +
@@ -30,6 +31,18 @@
 	var close = shell.querySelector('.pandatranslate-close');
 	close.setAttribute('aria-label', i18n.close);
 	close.addEventListener('click', function () {
+		var unsaved = Array.from(languages.values()).some(function (panel) {
+			return panel.parts && panel.parts.some(function (part) {
+				return typeof part !== 'string' && part.initial !== part.input.value;
+			});
+		});
+		if (unsaved && !window.confirm(i18n.discardChanges)) return;
+		if (config.publicUrl) window.location.replace(config.publicUrl);
+		else setOpen(false);
+	});
+	var pickContent = shell.querySelector('.pandatranslate-pick-content');
+	pickContent.textContent = i18n.select;
+	pickContent.addEventListener('click', function () {
 		setOpen(false);
 	});
 	var preview = shell.querySelector('[data-preview]');
@@ -115,7 +128,7 @@
 				}
 				return part;
 			}
-			if (!part.trim()) return part;
+			if (!part.trim() && index !== data.editor.empty_run) return part;
 			var input = document.createElement('textarea');
 			input.rows = part.length > 85 ? 3 : 1;
 			input.value = decode(part);
@@ -288,7 +301,10 @@
 			makeLanguage(code, options[code]);
 		});
 		var current = languages.get(config.language) || languages.values().next().value;
-		if (current) current.details.open = true;
+		if (current) {
+			current.details.open = true;
+			loadLanguage(current);
+		}
 	}
 	document.addEventListener('pandatranslate:media-selected', function () {
 		if (selected) selected.classList.remove('pandatranslate-selected');
@@ -304,7 +320,9 @@
 				event.target.closest('img[data-pandatranslate-media],.media-modal,.media-modal-backdrop')
 			)
 				return;
-			var unit = event.target.closest('[data-pandatranslate-unit]');
+			var link = event.target.closest('a');
+			var menuLabel = link && link.querySelector('[data-pandatranslate-menu-label][data-pandatranslate-unit]');
+			var unit = menuLabel || event.target.closest('[data-pandatranslate-unit]');
 			if (unit) {
 				event.preventDefault();
 				event.stopPropagation();

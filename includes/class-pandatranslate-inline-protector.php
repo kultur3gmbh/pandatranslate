@@ -29,9 +29,23 @@ final class PandaTranslate_Inline_Protector {
 		$source = self::protect( $source_html );
 		$current = '' !== $translated_html ? self::protect( $translated_html ) : $source;
 		$visible_source = preg_replace( '~<br\s*/?>~i', "\n", $source_html );
+		$text = self::map_editor_text( $source, $current, $translated_html );
+		$empty_run = null;
+		$visible_translation = html_entity_decode( preg_replace( self::TOKEN_PATTERN, '', $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		if ( ! preg_match( '/[^\s\p{Z}]/u', $visible_translation ) ) {
+			// A stored placeholder-only translation still needs an editable field in the source layout.
+			$parts = preg_split( '/(\[\[PT:\d+:(?:OPEN|CLOSE|VOID)\]\])/', $source['text'], -1, PREG_SPLIT_DELIM_CAPTURE );
+			foreach ( $parts as $index => $part ) {
+				if ( $index % 2 ) continue;
+				if ( null === $empty_run && preg_match( '/[^\s\p{Z}]/u', html_entity_decode( wp_strip_all_tags( $part ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) $empty_run = $index;
+				$parts[$index] = '';
+			}
+			if ( null !== $empty_run ) $text = implode( '', $parts );
+		}
 		return array(
 			'source' => html_entity_decode( wp_strip_all_tags( $visible_source ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
-			'text' => self::map_editor_text( $source, $current, $translated_html ),
+			'text' => $text,
+			'empty_run' => $empty_run,
 			'preview_tokens' => array_map( static function ( $token ) {
 				return wp_kses( $token, self::allowed_html() );
 			}, $source['tokens'] ),

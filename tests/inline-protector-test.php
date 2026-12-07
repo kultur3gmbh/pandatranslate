@@ -45,4 +45,11 @@ assert( preg_replace( PandaTranslate_Inline_Protector::TOKEN_PATTERN, '', $view[
 assert( '<span class="icon"></span><strong>La maison</strong>' === PandaTranslate_Inline_Protector::restore( str_replace( 'La casa', 'La maison', $view['text'] ), PandaTranslate_Inline_Protector::protect( $button )['tokens'] ) );
 $older = PandaTranslate_Inline_Protector::editor_view( $button, '<abbr title="French">La maison</abbr>' );
 assert( 'La maison' === preg_replace( PandaTranslate_Inline_Protector::TOKEN_PATTERN, '', $older['text'] ) );
+$blank = PandaTranslate_Inline_Protector::editor_view( $button, '<span class="icon"></span><strong>&nbsp;</strong>' );
+assert( 4 === $blank['empty_run'] );
+$blank_parts = preg_split( '/(\[\[PT:\d+:(?:OPEN|CLOSE|VOID)\]\])/', $blank['text'], -1, PREG_SPLIT_DELIM_CAPTURE );
+assert( '' === $blank_parts[ $blank['empty_run'] ] );
+$blank_parts[ $blank['empty_run'] ] = 'La maison';
+assert( '<span class="icon"></span><strong>La maison</strong>' === PandaTranslate_Inline_Protector::restore( implode( '', $blank_parts ), PandaTranslate_Inline_Protector::protect( $button )['tokens'] ) );
+assert( null === PandaTranslate_Inline_Protector::editor_view( 'Panda Translate', '' )['empty_run'] );
 echo "Editor text is readable and links, empty icons and inline formatting survive round trips: ok\n";

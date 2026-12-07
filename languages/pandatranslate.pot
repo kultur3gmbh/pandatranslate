@@ -2111,3 +2111,7 @@ msgstr ""
 #: includes/class-pandatranslate-text-admin.php:83
 msgid "Select an active translation language."
 msgstr ""
+
+#: includes/class-pandatranslate-plugin.php:951
+msgid "Discard unsaved translation changes?"
+msgstr ""

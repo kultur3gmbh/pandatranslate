@@ -948,6 +948,7 @@ final class PandaTranslate_Plugin {
 			'languages' => $languages,
 			'statuses' => array( 'untranslated', 'automatic', 'reviewed', 'published' ),
 			'i18n' => array(
+				'discardChanges' => __( 'Discard unsaved translation changes?', 'pandatranslate' ),
 				'requestNetworkError' => __( 'The connection was interrupted. Reload the editor and check the saved translation before retrying.', 'pandatranslate' ),
 				'requestSessionError' => __( 'The login session could not be renewed. Sign in and reload the editor.', 'pandatranslate' ),
 				'requestOriginError' => __( 'The editor and API addresses use different domains. Check the WordPress website addresses.', 'pandatranslate' ),

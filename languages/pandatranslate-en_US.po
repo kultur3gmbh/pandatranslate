@@ -2097,3 +2097,7 @@ msgstr "Publish all drafts for this language"
 #: includes/class-pandatranslate-text-admin.php:83
 msgid "Select an active translation language."
 msgstr "Select an active translation language."
+
+#: includes/class-pandatranslate-plugin.php:951
+msgid "Discard unsaved translation changes?"
+msgstr "Discard unsaved translation changes?"
