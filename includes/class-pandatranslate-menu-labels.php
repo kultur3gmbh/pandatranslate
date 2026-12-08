@@ -38,6 +38,37 @@ final class PandaTranslate_Menu_Labels {
 		return (string) get_post_meta( $id, '_pandatranslate_menu_label_' . $language, true );
 	}
 
+	/** Pair the original menu item with its saved label or a draft from the visual editor. */
+	public static function editor_override( array $unit, $row, $language ) {
+		if ( 'menu' !== ( $unit['source_kind'] ?? '' ) ) return null;
+		$id = (int) $unit['source_domain'];
+		$manual = self::manual( $id, $language );
+		if ( '' === $manual ) return null;
+		$published = esc_html( $manual );
+		$draft = $row && 'reviewed' === $row['status'] && 'manual' === $row['provider'] && '' !== $row['translated_html'] && $published !== $row['translated_html'];
+		return array(
+			'previous' => $manual,
+			'translated_html' => $draft ? $row['translated_html'] : $published,
+			'status' => $draft ? 'reviewed' : 'published',
+			'revision' => hash( 'sha256', wp_json_encode( array( $manual, $row ? PandaTranslate_Repository::revision( $row ) : '' ) ) ),
+			'menu_override' => true,
+			'can_publish' => current_user_can( 'edit_theme_options' ),
+		);
+	}
+
+	public static function publish_override( array $row, $language, $previous, $html ) {
+		if ( ! current_user_can( 'edit_theme_options' ) ) return new WP_Error( 'pandatranslate_publish_denied', __( 'Publishing permission is required.', 'pandatranslate' ), array( 'status' => 403 ) );
+		$id = (int) $row['source_domain'];
+		$post = get_post( $id );
+		$current = $post ? self::unit( wp_setup_nav_menu_item( $post ) ) : null;
+		if ( ! $current || $current['key'] !== $row['unit_key'] ) return new WP_Error( 'pandatranslate_source_changed', __( 'The source content changed. Reload the preview before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
+		$value = sanitize_text_field( html_entity_decode( wp_strip_all_tags( $html ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+		if ( '' === $value ) return new WP_Error( 'pandatranslate_empty', __( 'An empty translation cannot be published.', 'pandatranslate' ), array( 'status' => 400 ) );
+		if ( $value === $previous && $previous === self::manual( $id, $language ) ) return esc_html( $value );
+		if ( ! update_post_meta( $id, '_pandatranslate_menu_label_' . $language, wp_slash( $value ), $previous ) ) return new WP_Error( 'pandatranslate_conflict', __( 'The translation changed. Reload before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
+		return esc_html( $value );
+	}
+
 	public static function preload( $items ) {
 		$language = PandaTranslate_Frontend::current_language();
 		if ( ! $language || ! PandaTranslate_Edition::allows_language( $language ) || PandaTranslate_Plugin::editing_request() ) return $items;
@@ -63,7 +94,7 @@ final class PandaTranslate_Menu_Labels {
 		$editing = PandaTranslate_Plugin::editing_request();
 		$manual = self::manual( $item->ID, $language );
 		// The existing menu-item field remains authoritative over generated labels.
-		if ( '' !== $manual ) return self::markup( esc_html( $manual ) );
+		if ( '' !== $manual && ! $editing ) return self::markup( esc_html( $manual ) );
 		$repository = new PandaTranslate_Repository();
 		$cached = self::$rows[ get_current_blog_id() . '|' . $language ] ?? array();
 		$row = ! $editing && array_key_exists( $unit['key'], $cached ) ? $cached[ $unit['key'] ] : $repository->find( $unit['key'], $language, $unit['source_hash'] );
@@ -71,14 +102,17 @@ final class PandaTranslate_Menu_Labels {
 		if ( $editing ) {
 			if ( ! apply_filters( 'pandatranslate_capture_allowed', true ) ) return $title;
 			if ( ! $row && is_wp_error( $repository->save( $unit, $language, '', 'untranslated', '', true ) ) ) return $title;
+			$override = self::editor_override( $unit, $row, $language );
+			if ( $override ) return self::markup( $override['translated_html'], $unit, true );
 			return self::markup( $label ?: $unit['source_html'], $unit );
 		}
 		// Older rendered-page translations still apply while the item has no published label.
 		return '' !== $label ? self::markup( wp_strip_all_tags( $label ) ) : $title;
 	}
 
-	private static function markup( $label, $unit = null ) {
+	private static function markup( $label, $unit = null, $manual = false ) {
 		$attributes = $unit ? ' data-pandatranslate-unit="' . esc_attr( $unit['key'] ) . '" data-pandatranslate-source-hash="' . esc_attr( $unit['source_hash'] ) . '"' : '';
+		if ( $manual ) $attributes .= ' data-pandatranslate-menu-manual';
 		return '<span translate="no" data-pandatranslate-menu-label' . $attributes . '>' . $label . '</span>';
 	}
 

@@ -981,6 +981,11 @@ final class PandaTranslate_Plugin {
 			$reference = $row ?: $this->editor_reference( $request );
 			if ( $reference ) {
 				$row = $row ?: array( 'status' => 'untranslated', 'translated_html' => '', 'source_html' => $reference['source_html'], 'source_hash' => $reference['source_hash'] );
+				$override = PandaTranslate_Menu_Labels::editor_override( $reference, isset( $row['revision'] ) ? $row : null, $language );
+				if ( $override ) {
+					unset( $override['previous'] );
+					$row = array_replace( $row, $override );
+				}
 				$row['editor'] = PandaTranslate_Inline_Protector::editor_view( $reference['source_html'], $row['translated_html'] );
 			}
 		}
@@ -1009,19 +1014,48 @@ final class PandaTranslate_Plugin {
 		if ( 'published' === $status && ! current_user_can( 'publish_posts' ) && ! current_user_can( 'manage_options' ) ) return new WP_Error( 'pandatranslate_publish_denied', __( 'Publishing permission is required.', 'pandatranslate' ), array( 'status' => 403 ) );
 		if ( ! preg_match( '/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/', $language ) ) return new WP_Error( 'pandatranslate_language', __( 'Invalid target language.', 'pandatranslate' ), array( 'status' => 400 ) );
 		$known = $this->repository->find( $unit['key'], $language );
-		$source = $known ?: ( '' === (string) $request['revision'] ? $this->editor_reference( $request ) : null );
+		$source = $known ?: $this->editor_reference( $request );
 		if ( ! $source || ! hash_equals( $source['source_hash'], $unit['source_hash'] ) ) return new WP_Error( 'pandatranslate_source_changed', __( 'The source content changed. Reload the preview before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
 		$unit['source_html'] = $source['source_html'];
-		if ( $known && ! hash_equals( PandaTranslate_Repository::revision( $known ), (string) $request['revision'] ) ) return new WP_Error( 'pandatranslate_conflict', __( 'The translation changed. Reload before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
+		$override = PandaTranslate_Menu_Labels::editor_override( $source, $known, $language );
+		$revision = $override['revision'] ?? ( $known ? PandaTranslate_Repository::revision( $known ) : '' );
+		if ( ! hash_equals( $revision, (string) $request['revision'] ) ) return new WP_Error( 'pandatranslate_conflict', __( 'The translation changed. Reload before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
 		$protected = PandaTranslate_Inline_Protector::protect( $unit['source_html'] );
-		$restored = $known && ! empty( $request['preserve_translation'] ) && '' !== $known['translated_html'] ? $known['translated_html'] : PandaTranslate_Inline_Protector::restore( (string) $request['translated_text'], $protected['tokens'] );
+		$current = $override['translated_html'] ?? ( $known['translated_html'] ?? '' );
+		$restored = '' !== $current && ! empty( $request['preserve_translation'] ) ? $current : PandaTranslate_Inline_Protector::restore( (string) $request['translated_text'], $protected['tokens'] );
 		if ( is_wp_error( $restored ) ) return $restored;
+		if ( $override && 'published' === $status ) {
+			$published = PandaTranslate_Menu_Labels::publish_override( $source, $language, $override['previous'], $restored );
+			if ( is_wp_error( $published ) ) return $published;
+			if ( $known && 'reviewed' === $known['status'] && 'manual' === $known['provider'] ) {
+				$updated = $this->repository->save_revision( $known, $published, 'published' );
+				$known = is_wp_error( $updated ) ? $this->repository->find( $unit['key'], $language ) : $updated;
+			}
+			return $this->editor_saved_response( $source, $known, $language, $published, 'published' );
+		}
 		if ( ! $known ) {
 			$known = $this->create_editor_row( $source, $language );
 			if ( is_wp_error( $known ) ) return $known;
 		}
-		$result = $this->repository->save_revision( $known, $restored, $status );
-		return is_wp_error( $result ) ? $result : rest_ensure_response( array( 'saved' => true, 'translated_html' => $restored, 'status' => $status, 'revision' => PandaTranslate_Repository::revision( $result ), 'editor' => PandaTranslate_Inline_Protector::editor_view( $unit['source_html'], $restored ) ) );
+		$result = $override ? $this->repository->save_automatic_revision( $known, $restored, 'reviewed', 'manual' ) : $this->repository->save_revision( $known, $restored, $status );
+		return is_wp_error( $result ) ? $result : $this->editor_saved_response( $source, $result, $language, $restored, $override ? 'reviewed' : $status );
+	}
+
+	private function editor_saved_response( array $source, $row, $language, $html, $status ) {
+		$override = PandaTranslate_Menu_Labels::editor_override( $source, $row, $language );
+		if ( $override && 'reviewed' === $status ) {
+			$html = $override['translated_html'];
+			$status = $override['status'];
+		}
+		return rest_ensure_response( array(
+			'saved' => true,
+			'translated_html' => $html,
+			'status' => $status,
+			'revision' => $override['revision'] ?? ( $row ? PandaTranslate_Repository::revision( $row ) : '' ),
+			'editor' => PandaTranslate_Inline_Protector::editor_view( $source['source_html'], $html ),
+			'menu_override' => (bool) $override,
+			'can_publish' => $override['can_publish'] ?? true,
+		) );
 	}
 
 	public function auto_translate_unit( WP_REST_Request $request ) {

@@ -78,7 +78,7 @@
 
 	function updateControls(panel) {
 		panel.save.disabled = panel.publish.disabled = !panel.ready || panel.busy;
-		panel.automatic.disabled = !panel.ready || panel.busy || automaticBusy || !apiSelect.value;
+		panel.automatic.disabled = !panel.ready || panel.busy || automaticBusy || !apiSelect.value || panel.menuOverride;
 		panel.automatic.lastElementChild.textContent = i18n.automatic.replace(
 			'%s',
 			apiChoices[apiSelect.value] || i18n.noApi,
@@ -110,8 +110,13 @@
 	function updateLanguage(panel, data) {
 		if (!panel || !data.editor) return;
 		panel.revision = data.revision || '';
+		panel.menuOverride = data.menu_override === true;
+		panel.publish.hidden = config.canPublish === false || data.can_publish === false;
+		Array.from(panel.status.options).forEach(function (option) {
+			if (option.value === 'published') option.disabled = panel.publish.hidden;
+		});
 		panel.status.value =
-			data.status === 'published' && config.canPublish === false
+			data.status === 'published' && panel.publish.hidden
 				? 'reviewed'
 				: data.status || 'untranslated';
 		source.value = data.editor.source;
@@ -270,7 +275,7 @@
 		panel.publish.lastElementChild.textContent = i18n.publish;
 		panel.publish.hidden = config.canPublish === false;
 		panel.save.addEventListener('click', function () {
-			submit(panel);
+			submit(panel, panel.menuOverride ? 'reviewed' : '');
 		});
 		panel.publish.addEventListener('click', function () {
 			submit(panel, 'published');
@@ -372,7 +377,7 @@
 		document.querySelectorAll('[data-pandatranslate-unit]').forEach(function (node) {
 			if (
 				node.closest(
-					'#wpadminbar,.pandatranslate-panel,.fusion-builder-ui,.elementor-editor-active',
+					'#wpadminbar,.pandatranslate-panel,.fusion-builder-ui,.elementor-editor-active,[data-pandatranslate-menu-manual]',
 				)
 			)
 				return;
