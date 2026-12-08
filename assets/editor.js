@@ -76,9 +76,16 @@
 	if (!apiSelect.options.length) apiSelect.add(new Option(i18n.noApi, ''));
 	apiSelect.addEventListener('change', updateApiLabels);
 
+	function setActionDisabled(button, disabled) {
+		button.disabled = disabled;
+		// The shared action styling also blocks pointer input when this class is present.
+		button.classList.toggle('is-disabled', disabled);
+	}
 	function updateControls(panel) {
-		panel.save.disabled = panel.publish.disabled = !panel.ready || panel.busy;
-		panel.automatic.disabled = !panel.ready || panel.busy || automaticBusy || !apiSelect.value || panel.menuOverride;
+		var unavailable = !panel.ready || panel.busy;
+		setActionDisabled(panel.save, unavailable);
+		setActionDisabled(panel.publish, unavailable);
+		setActionDisabled(panel.automatic, unavailable || automaticBusy || !apiSelect.value || panel.menuOverride === true);
 		panel.automatic.lastElementChild.textContent = i18n.automatic.replace(
 			'%s',
 			apiChoices[apiSelect.value] || i18n.noApi,
@@ -89,7 +96,7 @@
 			'%s',
 			apiChoices[apiSelect.value] || i18n.noApi,
 		);
-		pageButton.disabled = !apiSelect.value || automaticBusy;
+		setActionDisabled(pageButton, !apiSelect.value || automaticBusy);
 		apiSelect.disabled = automaticBusy || Object.keys(apiChoices).length < 2;
 		languages.forEach(updateControls);
 	}
