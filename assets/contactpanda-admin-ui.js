@@ -1,8 +1,11 @@
 (function () {
 	'use strict';
+	if (window.__pandaSharedAdminUI) return;
+	window.__pandaSharedAdminUI = true;
 
 	var config = window.CONTACTPANDA_ADMIN_UI || {};
-	var i18n = config.i18n || {};
+	var german = /^de(?:-|$)/i.test(document.documentElement.lang || '');
+	var i18n = Object.assign(german ? {chooseColor:'Farbe auswählen',colorValue:'Farbwert',themeColors:'Theme- und Vorlagenfarben',chooseImage:'Bild auswählen',useImage:'Bild verwenden',dropImage:'Bild anklicken oder hier ablegen',changeImage:'Bild ersetzen',editImage:'Bild bearbeiten',removeImage:'Bild entfernen',externalImage:'Externes Bild verknüpfen',externalImagePrompt:'URL des externen Bildes eingeben:',chooseFile:'Datei auswählen oder hier ablegen',fileFormats:'Von WordPress unterstützte Dateitypen',imageFormats:'JPG, PNG, WebP oder SVG'} : {}, config.i18n || {});
 	/* Public Panda action contract. Prefer data-contactpanda-action in markup. */
 	var actionDefinitions = {
 		doorClosed: {customIcon: 'door-closed'}, doorOpen: {customIcon: 'door-open'},
@@ -14,9 +17,9 @@
 		undo: {icon: 'undo'}, redo: {icon: 'redo'}, image: {icon: 'format-image'}, desktop: {icon: 'desktop'}, tablet: {icon: 'tablet'}, mobile: {icon: 'smartphone'},
 		template: {icon: 'layout'}, templateCreate: {icon: 'insert', state: 'primary'}, templateGallery: {icon: 'grid-view'}, draft: {icon: 'edit-page'}, save: {icon: 'saved', state: 'success'},
 		schedule: {icon: 'calendar-alt'}, levelUp: {customIcon: 'corner-left-up'}, back: {icon: 'arrow-left-alt2'}, print: {icon: 'printer'}, attachment: {icon: 'paperclip'},
-		search: {icon: 'search'}, filter: {icon: 'filter'}, list: {icon: 'list-view'}, unlock: {icon: 'unlock'}, restore: {icon: 'undo'},
+		search: {icon: 'search'}, searchAdd: {customIcon: 'search-add'}, filter: {icon: 'filter'}, list: {icon: 'list-view'}, unlock: {icon: 'unlock'}, restore: {icon: 'undo'},
 		apply: {icon: 'yes-alt'}, accept: {customIcon: 'arrow-right-to-line'}, activate: {customIcon: 'power'}, reset: {icon: 'undo'},
-		test: {icon: 'admin-tools'}, start: {icon: 'controls-play'}
+		test: {icon: 'admin-tools'}, start: {icon: 'controls-play'}, people: {icon: 'admin-users'}
 	};
 	var actionIcons = [
 		[/^(open door|tür öffnen|tuer oeffnen)$/i, 'doorOpen'], [/^(close door|tür schließen|tuer schliessen)$/i, 'doorClosed'],
@@ -38,6 +41,13 @@
 		[/^(open|öffnen)$/i, 'external']
 	];
 	var largeActionLabels = [
+		[/^(find duplicates|dubletten suchen)$/i, 'search'],
+		[/^(all|alle|active forms|aktive formulare)$/i, 'list'],
+		[/^(customers|besteller|kunden|people|personen)$/i, 'people'],
+		[/^(companies|firmen)$/i, 'website'],
+		[/^(discover|entdecken)( .+)?$/i, 'external'],
+		[/^(event attendees|event-besucher)$/i, 'schedule'],
+		[/^(archive|archiv)$/i, 'archive'],
 		[/^(save as draft|save draft|draft|als entwurf speichern|entwurf speichern)$/i, 'draft'],
 		[/^(publish|publish automation|publish \/ update|update \/ publish|veröffentlichen|automatisierung veröffentlichen)( .+)?$/i, 'publish'],
 		[/^(schedule|schedule publication|planen|veröffentlichung planen)( .+)?$/i, 'schedule'],
@@ -57,7 +67,7 @@
 		[/^(import|importieren)( .+)?$/i, 'import'], [/^(export|exportieren)( .+)?$/i, 'export'],
 		[/^(download|herunterladen)( .+)?$/i, 'download'], [/^(print|drucken)( .+)?$/i, 'print'],
 		[/^(start|run|execute|migration starten|starten|ausführen)( .+)?$/i, 'start'],
-		[/^(add|new|create|hinzufügen|neu|erstellen)( .+)?$/i, 'add'],
+		[/^(add|new|create|hinzufügen|neu(?:e|er|es|en)?|erstellen)( .+)?$/i, 'add'],
 		[/^(copy|duplicate|kopieren|duplizieren)( .+)?$/i, 'duplicate'], [/^(clear|leeren)( .+)?$/i, 'reset'],
 		[/^(open|öffnen)( .+)?$/i, 'external'], [/^(edit|bearbeiten)( .+)?$/i, 'edit'],
 		[/^(search|suchen)( .+)?$/i, 'search'], [/^(filter|filtern)( .+)?$/i, 'filter']
@@ -79,7 +89,7 @@
 		[/\b(send|sending|versenden|senden)\b/i, 'email'], [/\b(import|importieren)\b/i, 'import'],
 		[/\b(export|exportieren)\b/i, 'export'], [/\b(download|herunterladen)\b/i, 'download'],
 		[/\b(start|run|execute|starten|ausführen)\b/i, 'start'],
-		[/\b(add|create|new|hinzufügen|erstellen|neu)\b/i, 'add'],
+		[/\b(add|create|new|hinzufügen|erstellen|anlegen|zuordnen|neu(?:e|er|es|en)?)\b/i, 'add'],
 		[/\b(copy|duplicate|kopieren|duplizieren)\b/i, 'duplicate'],
 		[/\b(delete|trash|löschen|papierkorb)\b/i, 'delete'],
 		[/\b(confirm|approve|bestätigen|genehmigen)\b/i, 'confirm'],
@@ -94,7 +104,8 @@
 		'.contactpanda-newsletter-page', '.contactpanda-mailing-editor-page', '.contactpanda-mailing-details-page',
 		'.contactpanda-form-editor-page', '.contactpanda-flow-composer-page', '.contactpanda-helpdesk', '.contactpanda-tags-page',
 		'.pandawoo-pro-admin', '.pandawoo-page', '.pandawoo-page-shell', '.panda-seasons-dashboard',
-		'.panda-seasons-free-dashboard', '.panda-seasons-templates-page', '.panda-seasons-preview-page', '.cpls-wrap', '.wrap'
+		'.panda-seasons-free-dashboard', '.panda-seasons-templates-page', '.panda-seasons-preview-page', '.cpls-wrap',
+		'.pandatranslate-admin', '.pandatranslate-text-admin', '.panda-editor', '#pandatranslate-panel'
 	].join(',');
 	var compactActionContainers = [
 		'td', '.contactpanda-list-action', '.contactpanda-inline-row-action', '.contactpanda-template-actions',
@@ -316,6 +327,7 @@
 
 	function createImagePicker(options) {
 		options = options || {};
+		var fileMode = !!options.fileMode;
 		var root = document.createElement('div');
 		root.className = 'contactpanda-image-picker';
 		root.classList.toggle('is-multiple', !!options.multiple);
@@ -323,8 +335,9 @@
 		drop.type = 'button';
 		drop.className = 'contactpanda-image-picker-drop';
 		drop.innerHTML = '<span class="dashicons dashicons-format-image" aria-hidden="true"></span><span class="contactpanda-image-picker-drop-copy"><strong></strong><small></small></span><span class="contactpanda-image-picker-preview"></span><span class="contactpanda-image-picker-status" aria-live="polite"></span>';
-		drop.querySelector('strong').textContent = options.dropLabel || i18n.dropImage || 'Click or drop an image here';
-		drop.querySelector('.contactpanda-image-picker-drop-copy small').textContent = i18n.imageFormats || 'JPG, PNG, WebP or SVG';
+		drop.querySelector('strong').textContent = options.dropLabel || (fileMode ? (i18n.chooseFile || 'Select file or drop it here') : (i18n.dropImage || 'Click or drop an image here'));
+		if (fileMode) drop.querySelector('.dashicons').className = 'dashicons dashicons-media-document';
+		drop.querySelector('.contactpanda-image-picker-drop-copy small').textContent = fileMode ? (i18n.fileFormats || 'File types supported by WordPress') : (i18n.imageFormats || 'JPG, PNG, WebP or SVG');
 		root.appendChild(drop);
 		var emptyActions = document.createElement('span');
 		emptyActions.className = 'contactpanda-image-picker-empty-actions';
@@ -346,7 +359,7 @@
 		}
 		var replace = imageAction('replace', 'update', i18n.changeImage || 'Change image');
 		var edit = imageAction('edit', 'edit', i18n.editImage || 'Edit image');
-		var allowExternal = options.allowExternal !== false;
+		var allowExternal = !fileMode && options.allowExternal !== false;
 		var external = allowExternal ? imageAction('external', 'admin-links', i18n.externalImage || 'Link external image') : null;
 		var emptyExternal = null;
 		if (allowExternal) {
@@ -364,13 +377,16 @@
 		function render(notify) {
 			var preview = root.querySelector('.contactpanda-image-picker-preview');
 			preview.replaceChildren();
-			items.forEach(function (item) { var image = document.createElement('img'); image.src = item.url; image.alt = item.alt || ''; preview.appendChild(image); });
+			(fileMode ? [] : items).forEach(function (item) { var image = document.createElement('img'); image.src = item.url; image.alt = item.alt || ''; preview.appendChild(image); });
 			root.classList.toggle('has-image', items.length > 0);
 			drop.hidden = !options.multiple && items.length > 0;
 			selectedPanel.hidden = options.multiple || !items.length;
 			if (!options.multiple && items[0]) {
 				var item = items[0], thumbnail = selectedPanel.querySelector('img');
-				thumbnail.src = item.url; thumbnail.alt = item.alt || '';
+				thumbnail.hidden = fileMode;
+				if (!fileMode) { thumbnail.src = item.url; thumbnail.alt = item.alt || ''; }
+				var fileIcon = selectedPanel.querySelector('.contactpanda-file-icon');
+				if (fileMode && !fileIcon) { fileIcon = document.createElement('span'); fileIcon.className = 'dashicons dashicons-media-document contactpanda-file-icon'; fileIcon.setAttribute('aria-hidden', 'true'); selectedPanel.querySelector('.contactpanda-image-picker-thumb').appendChild(fileIcon); }
 				selectedPanel.querySelector('.contactpanda-image-picker-thumb').setAttribute('aria-label', i18n.changeImage || 'Change image');
 				selectedPanel.querySelector('.contactpanda-image-picker-name').textContent = item.name || i18n.selectedImage || 'Selected image';
 				selectedPanel.querySelector('.contactpanda-image-picker-meta').textContent = imageMeta(item);
@@ -380,13 +396,15 @@
 			if (notify && typeof options.onChange === 'function') options.onChange(options.multiple ? items.slice() : (items[0] || null));
 		}
 		function select(selected) {
-			selected = selected.map(normaliseImage).filter(function (item) { return item.url; });
+			selected = (Array.isArray(selected) ? selected : (selected ? [selected] : [])).map(normaliseImage).filter(function (item) { return item.url; });
 			items = options.multiple ? selected.slice(0, options.max || 20) : selected.slice(0, 1);
 			render(true);
 		}
 		function openMedia() {
 			if (!window.wp || !wp.media) return;
-			var frame = wp.media({title: options.title || i18n.chooseImage || 'Select image', button: {text: options.buttonLabel || i18n.useImage || 'Use image'}, multiple: options.multiple ? 'add' : false, library: {type: 'image'}});
+			var config = {title: options.title || (fileMode ? (i18n.chooseFile || 'Select file') : (i18n.chooseImage || 'Select image')), button: {text: options.buttonLabel || i18n.useImage || 'Use selection'}, multiple: options.multiple ? 'add' : false};
+			if (!fileMode) config.library = {type: 'image'};
+			var frame = wp.media(config);
 			frame.on('open', function () {
 				if (!options.multiple && items[0] && items[0].id) frame.state().get('selection').add(wp.media.attachment(items[0].id));
 			});
@@ -394,7 +412,7 @@
 			frame.open();
 		}
 		function upload(files) {
-			var images = Array.prototype.filter.call(files || [], function (file) { return /^image\//.test(file.type); }).slice(0, options.multiple ? (options.max || 20) : 1);
+			var images = Array.prototype.filter.call(files || [], function (file) { return fileMode || /^image\//.test(file.type); }).slice(0, options.multiple ? (options.max || 20) : 1);
 			if (!images.length || !window.wp || !wp.apiFetch) return;
 			root.classList.add('is-uploading');
 			root.querySelector('.contactpanda-image-picker-status').textContent = i18n.uploading || 'Uploading image…';
@@ -408,7 +426,7 @@
 		drop.addEventListener('drop', function (event) { event.preventDefault(); root.classList.remove('is-dragging'); upload(event.dataTransfer.files); });
 		selectedPanel.querySelector('.contactpanda-image-picker-thumb').addEventListener('click', openMedia);
 		replace.addEventListener('click', openMedia);
-		edit.addEventListener('click', openMedia);
+		edit.addEventListener('click', function () { if (items[0] && items[0].id) window.open((window.ajaxurl || '').split('admin-ajax.php')[0] + 'post.php?post=' + items[0].id + '&action=edit', '_blank', 'noopener'); });
 		function linkExternal(event) {
 			if (event) { event.preventDefault(); event.stopPropagation(); }
 			var value = window.prompt(i18n.externalImagePrompt || 'Enter the external image URL:', items[0] ? items[0].url : '');
@@ -418,6 +436,7 @@
 		if (emptyExternal) emptyExternal.addEventListener('click', linkExternal);
 		remove.addEventListener('click', function () { items = []; render(true); });
 		root.contactPandaSetImages = select;
+		root.contactPandaSetImage = function (item) { select(item ? [item] : []); };
 		window.setTimeout(function () { render(false); }, 0);
 		return root;
 	}
@@ -439,9 +458,9 @@
 		root.insertBefore(picker, root.firstChild);
 		if (url) { url.hidden = true; url.classList.add('contactpanda-image-picker-storage'); url.setAttribute('aria-hidden', 'true'); url.tabIndex = -1; }
 		if (id) { id.hidden = true; id.classList.add('contactpanda-image-picker-storage'); }
-		if (url) url.addEventListener('change', function () { picker.contactPandaSetImages(url.value ? [{id: id ? id.value : 0, url: url.value, alt: ''}] : []); });
 		if (legacyButton) legacyButton.hidden = true;
 		if (legacyPreview) legacyPreview.hidden = true;
+		if (url) url.addEventListener('change', function () { picker.contactPandaSetImages(url.value ? [{id: id ? id.value : 0, url: url.value, alt: ''}] : []); });
 	}
 
 	function actionIcon(control) {
@@ -450,14 +469,16 @@
 		var action = control.dataset.contactpandaAction || '';
 		if (!action) actionIcons.some(function (entry) { if (entry[0].test(label)) { action = entry[1]; return true; } return false; });
 		var definition = actionDefinitions[action];
+		var visible = control.cloneNode(true);
+		visible.querySelectorAll('.dashicons,.contactpanda-action-icon,.cpls-action-icon,.screen-reader-text').forEach(function (node) { node.remove(); });
+		var labelled = control.dataset.contactpandaActionMode === 'labelled' || control.classList.contains('contactpanda-action-labelled') || (control.dataset.contactpandaActionMode !== 'icon' && !control.matches('.contactpanda-list-action,.cpls-action') && visible.textContent.trim() !== '');
 		if (!definition) {
-			if (control.querySelector('.dashicons')) { control.dataset.contactpandaActionReady = '1'; control.classList.add('contactpanda-list-action'); }
+			if (control.querySelector('.dashicons')) { control.dataset.contactpandaActionReady = '1'; control.classList.add(labelled ? 'contactpanda-action-labelled' : 'contactpanda-list-action'); if (label) control.setAttribute('aria-label', label); control.querySelectorAll('.dashicons').forEach(function (icon) { icon.setAttribute('aria-hidden', 'true'); }); }
 			return;
 		}
 		if (!label) label = action.replace(/([A-Z])/g, ' $1').replace(/^./, function (letter) { return letter.toUpperCase(); });
 		control.dataset.contactpandaActionReady = '1';
 		control.dataset.contactpandaAction = action;
-		var labelled = control.dataset.contactpandaActionMode === 'labelled' || control.classList.contains('contactpanda-action-labelled');
 		control.classList.add(labelled ? 'contactpanda-action-labelled' : 'contactpanda-list-action', 'contactpanda-action-' + action.replace(/([A-Z])/g, '-$1').toLowerCase());
 		if (definition.state) control.classList.add('is-' + definition.state);
 		if (control.disabled || control.getAttribute('aria-disabled') === 'true') control.classList.add('is-disabled');
@@ -466,7 +487,7 @@
 		var glyph = document.createElement('span');
 		glyph.className = definition.customIcon ? 'contactpanda-action-icon contactpanda-action-icon-' + definition.customIcon : 'dashicons dashicons-' + definition.icon;
 		glyph.setAttribute('aria-hidden', 'true');
-		if (labelled) { control.prepend(glyph); return; }
+		if (labelled) { control.querySelectorAll('.dashicons,.contactpanda-action-icon,.cpls-action-icon').forEach(function (node) { node.remove(); }); control.prepend(glyph); return; }
 		control.replaceChildren(); control.appendChild(glyph);
 		var text = document.createElement('span'); text.className = 'screen-reader-text'; text.textContent = label; control.appendChild(text);
 	}
@@ -474,8 +495,16 @@
 	function enhanceListActions(root) {
 		findAll(root, 'table').forEach(function (table) {
 			var actionColumns = [];
-			table.querySelectorAll('thead th').forEach(function (heading, index) {
-				if (/^(actions|aktionen)$/i.test(heading.textContent.trim()) || /(column-actions|actions?-column)/.test(heading.className)) actionColumns.push(index);
+			var occupied = [];
+			table.querySelectorAll('thead tr').forEach(function (row, rowIndex) {
+				var column = 0;
+				Array.from(row.children).forEach(function (heading) {
+					while ((occupied[column] || 0) > rowIndex) column++;
+					var width = Number(heading.colSpan) || 1;
+					if (/^(actions|aktionen)$/i.test(heading.textContent.trim()) || /(column-actions|actions?-column)/.test(heading.className)) actionColumns.push(column);
+					for (var offset = 0; offset < width; offset++) occupied[column + offset] = rowIndex + (Number(heading.rowSpan) || 1);
+					column += width;
+				});
 			});
 			table.querySelectorAll('tbody tr').forEach(function (row) {
 				actionColumns.forEach(function (index) { var cell = row.children[index]; if (cell) cell.querySelectorAll('a,button').forEach(actionIcon); });
@@ -499,6 +528,7 @@
 		if (control.matches('.button-small,.button-link,.button-link-delete,[data-contactpanda-action-mode="icon"]') || control.closest(compactActionContainers + ',.wp-picker-container,.contactpanda-unified-color,.media-modal,.wp-editor-wrap,.mce-toolbar,.components-toolbar')) return;
 		var label = (control.value || control.textContent || control.getAttribute('aria-label') || control.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
 		var action = control.dataset.contactpandaAction || '';
+		if (!action && /^(?:back(?: to)?|return(?: to)?|zurück|zurueck)(?:\s|$)/i.test(label)) action = 'back';
 		if (!action) largeActionSuffixes.some(function (entry) { if (entry[0].test(label)) { action = entry[1]; return true; } return false; });
 		if (!action) largeActionLabels.some(function (entry) { if (entry[0].test(label)) { action = entry[1]; return true; } return false; });
 		var definition = actionDefinitions[action];
@@ -506,6 +536,7 @@
 		if (definition) control = proxyInputAction(control, label);
 		control.dataset.contactpandaLargeActionReady = '1';
 		control.classList.add('contactpanda-large-action');
+		if (action === 'delete' || action === 'deactivate') control.classList.add('is-danger');
 		if (control.classList.contains('button-primary') || action === 'publish') control.classList.add('is-primary');
 		if (control.disabled || control.getAttribute('aria-disabled') === 'true') control.classList.add('is-disabled');
 		if (!definition || control.querySelector('svg')) return;
@@ -522,7 +553,8 @@
 	}
 
 	function enhanceLargeActions(root) {
-		findAll(root, 'button.button,a.button,input.button,input[type="submit"],input[type="button"],input[type="reset"],button[type="submit"],[data-contactpanda-action-mode="labelled"]').forEach(function (control) {
+		findAll(root, 'button.button,a.button,summary.button,input.button,input[type="submit"],input[type="button"],input[type="reset"],button[type="submit"],[data-contactpanda-action-mode="labelled"]').forEach(function (control) {
+			if (control.closest('#wpadminbar') || (!control.closest(largeActionRootSelector) && !control.hasAttribute('data-contactpanda-action'))) return;
 			largeActionIcon(control);
 		});
 	}
@@ -538,15 +570,117 @@
 		input.onfocus=show;input.oninput=show;input.onkeydown=function(e){if(e.key==='Enter'&&input.value.trim()){e.preventDefault();add(input.value);}if(e.key==='Escape'){panel.hidden=true;input.setAttribute('aria-expanded','false');}};root.addEventListener('focusout',function(){setTimeout(function(){if(!root.contains(document.activeElement)){panel.hidden=true;input.setAttribute('aria-expanded','false');}},0);});root.closest('form')?.addEventListener('submit',function(){if(input.value.trim())add(input.value);});
 	}
 
+
+	function enhanceSearchableSelect(select) {
+		if (select.dataset.pandaSearchReady || select.multiple) return;
+		select.dataset.pandaSearchReady = '1';
+		const root = document.createElement('div');
+		const button = document.createElement('button');
+		const panel = document.createElement('div');
+		const search = document.createElement('input');
+		const list = document.createElement('div');
+		const searchLabel = select.dataset.searchLabel || 'Search';
+
+		root.className = 'contactpanda-search-select';
+		button.type = 'button';
+		button.className = 'contactpanda-search-select-trigger';
+		button.setAttribute('aria-haspopup', 'listbox');
+		button.setAttribute('aria-expanded', 'false');
+		panel.className = 'contactpanda-search-select-panel';
+		panel.hidden = true;
+		search.type = 'search';
+		search.autocomplete = 'off';
+		search.inputMode = 'search';
+		search.setAttribute('form', '');
+		search.setAttribute('aria-label', searchLabel);
+		search.placeholder = searchLabel;
+		list.setAttribute('role', 'listbox');
+		list.setAttribute('aria-label', searchLabel);
+
+		function sync() {
+			button.textContent = select.selectedOptions[0]?.textContent || '';
+			button.disabled = select.disabled;
+		}
+
+		function close() {
+			panel.hidden = true;
+			button.setAttribute('aria-expanded', 'false');
+		}
+
+		function draw() {
+			const words = search.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+			list.replaceChildren();
+			Array.from(select.options).forEach(function (option) {
+				const label = option.textContent.toLocaleLowerCase();
+				if (option.disabled || option.parentElement.disabled || !words.every(word => label.includes(word))) return;
+				const choice = document.createElement('button');
+				choice.type = 'button';
+				choice.className = 'button-link';
+				choice.setAttribute('role', 'option');
+				choice.setAttribute('aria-selected', String(option.selected));
+				choice.textContent = option.textContent;
+				choice.addEventListener('click', function () {
+					select.value = option.value;
+					select.dispatchEvent(new Event('change', { bubbles: true }));
+					close();
+					button.focus();
+				});
+				list.append(choice);
+			});
+		}
+
+		button.addEventListener('click', function () {
+			if (!panel.hidden) {
+				close();
+				return;
+			}
+			panel.hidden = false;
+			button.setAttribute('aria-expanded', 'true');
+			search.value = '';
+			draw();
+			search.focus();
+		});
+		panel.addEventListener('keydown', function (event) {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				close();
+				button.focus();
+			} else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				event.preventDefault();
+				const items = Array.from(list.children);
+				const index = items.indexOf(document.activeElement);
+				const next = event.key === 'ArrowDown' ? index + 1 : (index < 0 ? items.length - 1 : index - 1);
+				items[Math.max(0, Math.min(items.length - 1, next))]?.focus();
+			} else if (event.key === 'Enter' && event.target === search) {
+				event.preventDefault();
+				list.firstElementChild?.click();
+			}
+		});
+		search.addEventListener('input', draw);
+		select.addEventListener('change', sync);
+		select.hidden = true;
+		select.after(root);
+		root.append(button, panel);
+		panel.append(search, list);
+		sync();
+		root.addEventListener('focusout', function (event) {
+			if (event.relatedTarget && !root.contains(event.relatedTarget)) close();
+		});
+		document.addEventListener('pointerdown', function (event) {
+			if (!root.contains(event.target)) close();
+		});
+	}
+
 	function enhance(root) {
 		findAll(root,'[data-panda-tag-select]').forEach(enhanceTagSelect);
+		findAll(root,'select[data-panda-searchable]').forEach(enhanceSearchableSelect);
 		findAll(root, '.contactpanda-wrap input[type="color"],.contactpanda-business-wrap input[type="color"],.pandawoo-pro-admin input[type="color"],.pandawoo-page input[type="color"],.pandawoo-page-shell input[type="color"],.panda-seasons-dashboard input[type="color"],.panda-seasons-free-dashboard input[type="color"],.panda-seasons-templates-page input[type="color"],.panda-seasons-preview-page input[type="color"],.cpls-wrap input[type="color"]').forEach(enhanceColorPicker);
 		findAll(root, '.contactpanda-image-picker-source,.contactpanda-newsletter-logo-setting').forEach(enhanceStaticImagePicker);
 		enhanceLargeActions(root || document);
 		enhanceListActions(root || document);
 	}
 
-	window.ContactPandaAdminUI = {enhance: enhance, enhanceColorPicker: enhanceColorPicker, createImagePicker: createImagePicker, enhanceListActions: enhanceListActions, enhanceLargeActions: enhanceLargeActions, actionDefinitions: actionDefinitions};
+	window.ContactPandaAdminUI = Object.assign(window.ContactPandaAdminUI || {}, {enhance: enhance, enhanceColorPicker: enhanceColorPicker, createImagePicker: createImagePicker, createFilePicker: function(options) { return createImagePicker(Object.assign({},options,{fileMode:true})); }, enhanceListActions: enhanceListActions, enhanceLargeActions: enhanceLargeActions, actionDefinitions: actionDefinitions});
 	document.addEventListener('pointerdown', function (event) {
 		document.querySelectorAll('.contactpanda-unified-color.is-open').forEach(function (picker) {
 			if (picker.contains(event.target)) return;

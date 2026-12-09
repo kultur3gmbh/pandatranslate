@@ -25,6 +25,10 @@ final class PandaTranslate_Plugin {
 		add_action( 'wp_footer', array( $this, 'floating_switcher' ) );
 		add_action( 'admin_bar_menu', array( $this, 'admin_bar_menu' ), 90 );
 		add_action( 'admin_menu', array( $this, 'admin_menu' ) );
+		add_action( 'admin_menu', array( $this, 'order_admin_submenus' ), PHP_INT_MAX );
+		add_filter( 'custom_menu_order', '__return_true' );
+		add_filter( 'menu_order', array( $this, 'order_admin_menu' ), PHP_INT_MAX );
+		add_filter( 'wp_php_error_message', array( $this, 'editor_error_message' ), 10, 2 );
 		add_action( 'admin_init', array( $this, 'register_settings' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'admin_assets' ), 99 );
 		add_filter( 'plugin_action_links_' . plugin_basename( PANDATRANSLATE_FILE ), array( $this, 'plugin_action_links' ) );
@@ -39,10 +43,12 @@ final class PandaTranslate_Plugin {
 		add_action( 'pandatranslate_process_post', array( $this, 'process_post' ), 10, 4 );
 		add_action( 'admin_post_pandatranslate_translate_site', array( $this, 'queue_site' ) );
 		add_action( 'wp_ajax_pandatranslate_cancel_translation', array( $this, 'cancel_translation' ) );
+		add_action( 'wp_ajax_pandatranslate_start_language_job', array( $this, 'start_language_job' ) );
 		add_action( 'wp_ajax_pandatranslate_language_batch', array( $this, 'language_translation_batch' ) );
 		add_action( 'wp_ajax_pandatranslate_site_progress', array( $this, 'site_progress' ) );
 		add_action( 'wp_ajax_pandatranslate_translation_overview', array( $this, 'translation_overview' ) );
 		add_action( 'pandatranslate_process_language_batch', array( 'PandaTranslate_Site_Progress', 'process' ), 10, 2 );
+		add_action( 'pandatranslate_collect_site_batch', array( 'PandaTranslate_Site_Progress', 'collect' ), 10, 2 );
 		PandaTranslate_MCP::boot();
 		PandaTranslate_Features::boot();
 	}
@@ -73,7 +79,7 @@ final class PandaTranslate_Plugin {
 			'google_key_last_error' => '',
 			'auto_enabled' => 0,
 			'auto_post_types' => array( 'post', 'page' ),
-			'auto_publish' => 0,
+			'auto_publish' => 1,
 			'show_admin_bar' => 1,
 			'switcher_menu_locations' => array(),
 			'switcher_floating' => 0,
@@ -91,24 +97,44 @@ final class PandaTranslate_Plugin {
 	}
 
 	public static function get_settings() {
+		static $previous = null, $cached = array();
 		$stored = (array) get_option( self::OPTION, array() );
+		$input = array( $stored, get_option( 'WPLANG', 'en_US' ) );
+		if ( $previous === $input ) return $cached;
+		$defaults = self::defaults();
 		if ( ! isset( $stored['switcher_border_color_hover'] ) && isset( $stored['switcher_border_color'] ) ) $stored['switcher_border_color_hover'] = $stored['switcher_border_color'];
 		if ( ! isset( $stored['menu_switcher_border_color_hover'] ) && isset( $stored['menu_switcher_border_color'] ) ) $stored['menu_switcher_border_color_hover'] = $stored['menu_switcher_border_color'];
 		if ( ! isset( $stored['switcher_label_mode'] ) && isset( $stored['switcher_show_names'] ) ) $stored['switcher_label_mode'] = ! empty( $stored['switcher_show_names'] ) ? 'native' : 'code';
-		$settings = wp_parse_args( $stored, self::defaults() );
+		$settings = wp_parse_args( $stored, $defaults );
 		if ( ! isset( $stored['language_detection_source'] ) && ! empty( $stored['language_suggestion'] ) ) $settings['language_detection_source'] = 'browser';
 		foreach ( array( 'v2', 'v3' ) as $edition ) if ( ! array_key_exists( 'google_' . $edition . '_enabled', $stored ) ) $settings['google_' . $edition . '_enabled'] = 'google-cloud-translation' === $settings['provider'] && $edition === $settings['google_api_version'] ? 1 : 0;
-		foreach ( self::defaults() as $key => $value ) if ( 0 === strpos( $key, 'switcher_' ) && ! isset( $settings['menu_' . $key] ) ) $settings['menu_' . $key] = $settings[$key];
+		foreach ( $defaults as $key => $value ) if ( 0 === strpos( $key, 'switcher_' ) && ! isset( $settings['menu_' . $key] ) ) $settings['menu_' . $key] = $settings[$key];
 		if ( ! isset( $stored['menu_switcher_label_mode'] ) && 'inherit' !== $settings['switcher_menu_label_mode'] ) $settings['menu_switcher_label_mode'] = $settings['switcher_menu_label_mode'];
 		if ( empty( $stored['switcher_display_schema'] ) ) foreach ( array( 'switcher', 'menu_switcher' ) as $prefix ) { $mode = $settings[$prefix . '_label_mode']; $hidden = 'hidden' === $settings[$prefix . '_flag_position']; if ( 'native' === $mode ) $settings[$prefix . '_label_mode'] = $hidden ? 'name' : 'flag_name'; elseif ( 'code' === $mode ) $settings[$prefix . '_label_mode'] = $hidden ? 'code' : 'flag_code'; }
 		foreach ( array( 'switcher', 'menu_switcher' ) as $prefix ) if ( 'native' === $settings[$prefix . '_label_mode'] ) $settings[$prefix . '_label_mode'] = 'flag_name';
+		$previous = $input; $cached = $settings;
 		return $settings;
 	}
 	public static function switcher_settings( $context ) { $s = self::get_settings(); if ( in_array( $context, array( 'menu', 'theme-menu' ), true ) ) foreach ( self::defaults() as $key => $value ) if ( 0 === strpos( $key, 'switcher_' ) ) $s[$key] = $s['menu_' . $key]; return $s; }
 	private function settings() { return self::get_settings(); }
 
 	public static function google_provider() { $s = self::get_settings(); return new PandaTranslate_Google_Provider( $s['google_project_id'], $s['google_location'], $s['google_api_version'] ); }
-	public static function configured_language_rows() { $s = self::get_settings(); if ( ! empty( $s['languages'] ) ) return PandaTranslate_Features::normalize_languages( $s['languages'], $s['source_language'] ); $codes = array_values( array_unique( array_merge( array( $s['source_language'] ), preg_split( '/\s*,\s*/', $s['target_languages'], -1, PREG_SPLIT_NO_EMPTY ) ) ) ); return PandaTranslate_Features::normalize_languages( array_map( function ( $code ) { return array( 'code' => $code, 'slug' => $code, 'active' => 1 ); }, $codes ), $s['source_language'] ); }
+	public static function configured_language_rows() {
+		static $previous = null, $normalized = array();
+		$s = self::get_settings();
+		$input = array( $s['languages'], $s['source_language'], $s['target_languages'] );
+		// Cache only normalization, never entitlement or effective activation. Option changes
+		// are visible immediately, including during imports and source-language adoption.
+		if ( $previous === $input ) return $normalized;
+		$rows = $s['languages'];
+		if ( empty( $rows ) ) {
+			$codes = array_values( array_unique( array_merge( array( $s['source_language'] ), preg_split( '/\s*,\s*/', $s['target_languages'], -1, PREG_SPLIT_NO_EMPTY ) ) ) );
+			$rows = array_map( function ( $code ) { return array( 'code' => $code, 'slug' => $code, 'active' => 1 ); }, $codes );
+		}
+		$normalized = PandaTranslate_Features::normalize_languages( $rows, $s['source_language'] );
+		$previous = $input;
+		return $normalized;
+	}
 	public static function language_rows() { $rows = self::configured_language_rows(); return class_exists( 'PandaTranslate_Edition' ) ? PandaTranslate_Edition::effective_languages( $rows ) : $rows; }
 	public static function language_url( $code ) { return apply_filters( 'pandatranslate_language_url', PandaTranslate_Routing::url( $code ), $code ); }
 	public static function visible_language_rows() {
@@ -127,24 +153,29 @@ final class PandaTranslate_Plugin {
 		$output = $this->settings();
 		$section = sanitize_key( $input['_section'] ?? 'general' );
 		if ( 'google' === $section ) {
-			$output['deepl_enabled'] = empty( $input['deepl_enabled'] ) ? 0 : 1;
-			$old_deepl_plan = $output['deepl_endpoint'];
-			$output['deepl_endpoint'] = 'pro' === ( $input['deepl_endpoint'] ?? '' ) ? 'pro' : 'free';
-			if ( $old_deepl_plan !== $output['deepl_endpoint'] ) unset( $output['deepl_test'] );
-			if ( ! empty( $input['deepl_key_remove'] ) ) { unset( $output['deepl_test'] ); $output['deepl_key_encrypted'] = ''; $output['deepl_key_last4'] = ''; }
-			elseif ( ! empty( $input['deepl_key'] ) ) { $key = trim( (string) $input['deepl_key'] ); $encrypted = $this->encrypt_secret( $key ); if ( is_wp_error( $encrypted ) ) add_settings_error( self::OPTION, 'deepl_key', $encrypted->get_error_message(), 'error' ); else { unset( $output['deepl_test'] ); $output['deepl_key_encrypted'] = $encrypted; $output['deepl_key_last4'] = substr( $key, -4 ); } }
-			$output['provider'] = ! empty( $input['google_enabled'] ) ? 'google-cloud-translation' : 'manual';
-			foreach ( array( 'v2', 'v3' ) as $edition ) $output['google_' . $edition . '_enabled'] = empty( $input['google_' . $edition . '_enabled'] ) ? 0 : 1;
-			$output['provider'] = $output['google_v2_enabled'] || $output['google_v3_enabled'] ? 'google-cloud-translation' : 'manual';
-			$output['google_api_version'] = 'v2' === ( $input['google_api_version'] ?? '' ) ? 'v2' : 'v3';
-			$output['google_project_id'] = sanitize_text_field( $input['google_project_id'] ?? '' );
-			$output['google_location'] = sanitize_key( $input['google_location'] ?? 'global' ) ?: 'global';
-			if ( ! empty( $input['google_api_key_remove'] ) ) {
-				$output['google_api_key_encrypted'] = ''; $output['google_api_key_last4'] = ''; $output['google_key_status'] = 'untested'; unset( $output['google_tests']['v2'] ); $output['google_key_tested_at'] = ''; $output['google_key_last_error'] = '';
-			} elseif ( isset( $input['google_api_key'] ) && '' !== trim( (string) $input['google_api_key'] ) ) {
-				$encrypted = $this->encrypt_secret( trim( (string) $input['google_api_key'] ) );
-				if ( is_wp_error( $encrypted ) ) add_settings_error( self::OPTION, 'google_api_key', $encrypted->get_error_message(), 'error' );
-				else { $output['google_api_key_encrypted'] = $encrypted; $output['google_api_key_last4'] = substr( trim( (string) $input['google_api_key'] ), -4 ); $output['google_key_status'] = 'untested'; unset( $output['google_tests']['v2'] ); $output['google_key_tested_at'] = ''; $output['google_key_last_error'] = ''; }
+			$scope = $input['_api_provider'] ?? '';
+			if ( ! in_array( $scope, array( '', 'deepl', 'google' ), true ) ) return $output;
+			if ( 'google' !== $scope ) {
+				$output['deepl_enabled'] = empty( $input['deepl_enabled'] ) ? 0 : 1;
+				$old_deepl_plan = $output['deepl_endpoint'];
+				$output['deepl_endpoint'] = 'pro' === ( $input['deepl_endpoint'] ?? '' ) ? 'pro' : 'free';
+				if ( $old_deepl_plan !== $output['deepl_endpoint'] ) unset( $output['deepl_test'] );
+				if ( ! empty( $input['deepl_key_remove'] ) ) { unset( $output['deepl_test'] ); $output['deepl_key_encrypted'] = ''; $output['deepl_key_last4'] = ''; }
+				elseif ( ! empty( $input['deepl_key'] ) ) { $key = trim( (string) $input['deepl_key'] ); $encrypted = $this->encrypt_secret( $key ); if ( is_wp_error( $encrypted ) ) add_settings_error( self::OPTION, 'deepl_key', $encrypted->get_error_message(), 'error' ); else { unset( $output['deepl_test'] ); $output['deepl_key_encrypted'] = $encrypted; $output['deepl_key_last4'] = substr( $key, -4 ); } }
+			}
+			if ( 'deepl' !== $scope ) {
+				foreach ( array( 'v2', 'v3' ) as $edition ) $output['google_' . $edition . '_enabled'] = empty( $input['google_' . $edition . '_enabled'] ) ? 0 : 1;
+				$output['provider'] = $output['google_v2_enabled'] || $output['google_v3_enabled'] ? 'google-cloud-translation' : 'manual';
+				$output['google_api_version'] = 'v2' === ( $input['google_api_version'] ?? '' ) ? 'v2' : 'v3';
+				$output['google_project_id'] = sanitize_text_field( $input['google_project_id'] ?? '' );
+				$output['google_location'] = sanitize_key( $input['google_location'] ?? 'global' ) ?: 'global';
+				if ( ! empty( $input['google_api_key_remove'] ) ) {
+					$output['google_api_key_encrypted'] = ''; $output['google_api_key_last4'] = ''; $output['google_key_status'] = 'untested'; unset( $output['google_tests']['v2'] ); $output['google_key_tested_at'] = ''; $output['google_key_last_error'] = '';
+				} elseif ( isset( $input['google_api_key'] ) && '' !== trim( (string) $input['google_api_key'] ) ) {
+					$encrypted = $this->encrypt_secret( trim( (string) $input['google_api_key'] ) );
+					if ( is_wp_error( $encrypted ) ) add_settings_error( self::OPTION, 'google_api_key', $encrypted->get_error_message(), 'error' );
+					else { $output['google_api_key_encrypted'] = $encrypted; $output['google_api_key_last4'] = substr( trim( (string) $input['google_api_key'] ), -4 ); $output['google_key_status'] = 'untested'; unset( $output['google_tests']['v2'] ); $output['google_key_tested_at'] = ''; $output['google_key_last_error'] = ''; }
+				}
 			}
 			return $output;
 		}
@@ -188,6 +219,7 @@ final class PandaTranslate_Plugin {
 			$chosen_source = $output['source_language']; if ( ! empty( $input['adopt_wordpress_source'] ) && class_exists( 'PandaTranslate_Source_Language' ) ) $chosen_source = PandaTranslate_Source_Language::wordpress_code( self::configured_language_rows() ); $input_rows = $input['languages'];
             if ( ! in_array( $chosen_source, array_column( $input_rows, 'code' ), true ) ) $input_rows[] = array( 'code' => $chosen_source, 'active' => 1 );
             $rows = PandaTranslate_Features::normalize_languages( $input_rows, $chosen_source );
+            if ( count( $rows ) > 2 && class_exists( 'ContactPanda_License', false ) && ! ContactPanda_License::allows( 'pandatranslate-multilingual', 'write' ) && array_diff( array_column( $rows, 'code' ), array_column( self::configured_language_rows(), 'code' ) ) ) { add_settings_error( self::OPTION, 'panda_license_language', ContactPanda_License::operation_error()->get_error_message() ); return $output; }
             foreach ( $rows as &$source_row ) if ( $source_row['code'] === $chosen_source ) $source_row['active'] = 1; unset( $source_row );
 			foreach ( $rows as $i => $row ) if ( $row['code'] === $chosen_source && 0 !== $i ) { unset( $rows[ $i ] ); array_unshift( $rows, $row ); $rows = array_values( $rows ); break; }
 			$output['languages'] = $rows; $output['source_language'] = $rows[0]['code']; $targets = array(); foreach ( array_slice( $rows, 1 ) as $row ) if ( ! empty( $row['active'] ) ) $targets[] = $row['code']; $output['target_languages'] = implode( ',', $targets ); $output['default_target_language'] = $targets[0] ?? $rows[0]['code']; $output['show_admin_bar'] = empty( $input['show_admin_bar'] ) ? 0 : 1; return $output;
@@ -232,9 +264,44 @@ final class PandaTranslate_Plugin {
 	}
 
 	public function admin_menu() {
-        add_menu_page( 'PandaTranslate', 'PandaTranslate', 'manage_options', 'pandatranslate', array( $this, 'settings_page' ), PANDATRANSLATE_URL . 'assets/images/panda-admin-icon.png', 58 );
+        add_menu_page( 'Panda Translate', 'Panda Translate', 'manage_options', 'pandatranslate', array( $this, 'settings_page' ), PANDATRANSLATE_URL . 'assets/images/panda-admin-icon.png', 58 );
         foreach ( array( 'pandatranslate' => __( 'Dashboard', 'pandatranslate' ), 'pandatranslate-translation' => __( 'Translation', 'pandatranslate' ), 'pandatranslate-glossary' => __( 'Glossary', 'pandatranslate' ), 'pandatranslate-settings' => __( 'Settings', 'pandatranslate' ) ) as $slug => $label ) add_submenu_page( 'pandatranslate', $label, $label, 'manage_options', $slug, array( $this, 'settings_page' ) );
     }
+
+	public function order_admin_submenus() {
+		global $submenu;
+		$items = $submenu['pandatranslate'] ?? array();
+		if ( ! $items ) return;
+
+		$order = array( 'pandatranslate', 'pandatranslate-translation', 'pandatranslate-glossary', 'pandatranslate-url-bases', 'pandatranslate-texts', '', 'pandatranslate-settings' );
+		$groups = array_fill_keys( $order, array() );
+		foreach ( $items as $item ) {
+			$slug = isset( $groups[ $item[2] ] ) ? $item[2] : '';
+			$groups[ $slug ][] = $item;
+		}
+		$submenu['pandatranslate'] = array_merge( ...array_values( $groups ) );
+	}
+
+	public function order_admin_menu( $menu ) {
+		$family = array_intersect( array( 'panda-seasons-dashboard', 'pandatranslate', 'pandamercury' ), $menu );
+		$anchor = 'rank-math';
+		if ( ! in_array( $anchor, $menu, true ) ) {
+			$anchors = array_intersect( array( 'separator-woocommerce', 'woocommerce', 'separator2' ), $menu );
+			$anchor = reset( $anchors );
+		}
+		if ( $family && $anchor ) {
+			$menu = array_values( array_diff( $menu, $family ) );
+			$position = array_search( $anchor, $menu, true ) + ( 'rank-math' === $anchor ? 1 : 0 );
+			array_splice( $menu, $position, 0, $family );
+		}
+
+		if ( in_array( 'woocommerce', $menu, true ) && in_array( 'pandawoo', $menu, true ) ) {
+			$menu = array_values( array_diff( $menu, array( 'pandawoo' ) ) );
+			$woo_items = array_intersect( $menu, array( 'woocommerce', 'edit.php?post_type=product', 'wc-reports', 'woocommerce-analytics', 'wc-admin&path=/analytics/overview', 'woocommerce-marketing', 'woocommerce-marketplace' ) );
+			array_splice( $menu, array_key_last( $woo_items ) + 1, 0, array( 'pandawoo' ) );
+		}
+		return $menu;
+	}
 
 	public function admin_assets( $hook ) {
 		if ( 'nav-menus.php' === $hook ) { wp_enqueue_style( 'pandatranslate-family-actions', PANDATRANSLATE_URL . 'assets/contactpanda-actions.css', array(), PANDATRANSLATE_VERSION ); return; }
@@ -253,7 +320,9 @@ final class PandaTranslate_Plugin {
 		wp_enqueue_script( 'pandatranslate-admin', PANDATRANSLATE_URL . 'assets/admin.js', array( 'contactpanda-admin-ui' ), PANDATRANSLATE_VERSION, true );
 		$this->enqueue_switcher_assets();
 		wp_enqueue_script( 'pandatranslate-switcher-preview', PANDATRANSLATE_URL . 'assets/switcher-preview.js', array( 'pandatranslate-admin', 'pandatranslate-switcher' ), PANDATRANSLATE_VERSION, true );
-		wp_localize_script( 'pandatranslate-admin', 'PandaTranslateAdmin', array( 'glossaryUrl' => rest_url( 'pandatranslate/v1/glossary' ), 'defaultApi' => PandaTranslate_Providers::default_id(), 'noApi' => __( 'No translation API configured', 'pandatranslate' ), 'testing' => __( 'Testing…', 'pandatranslate' ), 'connected' => __( 'Connection successful', 'pandatranslate' ), 'testFailed' => __( 'Connection test failed.', 'pandatranslate' ), 'batchSummary' => __( '%1$d translated · %2$d failed', 'pandatranslate' ), 'cancelLabel' => __( 'Cancel translation', 'pandatranslate' ), 'cancelling' => __( 'Stopping after the current request…', 'pandatranslate' ), 'cancelled' => __( 'Translation cancelled. Saved translations are retained.', 'pandatranslate' ), 'cancelFailed' => __( 'Cancellation could not be confirmed.', 'pandatranslate' ), 'runLabel' => __( 'Translate entire website with %s', 'pandatranslate' ), 'glossary' => array( 'view' => __( 'View entry', 'pandatranslate' ), 'edit' => __( 'Edit entry', 'pandatranslate' ), 'remove' => __( 'Delete entry', 'pandatranslate' ), 'create' => __( 'Create glossary entry', 'pandatranslate' ), 'empty' => __( 'No glossary entries.', 'pandatranslate' ), 'active' => __( 'Active', 'pandatranslate' ), 'inactive' => __( 'Inactive', 'pandatranslate' ), 'failed' => __( 'The entry could not be saved.', 'pandatranslate' ), 'confirmDelete' => __( 'Delete this glossary entry?', 'pandatranslate' ) ), 'deeplTestUrl' => rest_url( 'pandatranslate/v1/deepl/test' ), 'testUrl' => esc_url_raw( rest_url( 'pandatranslate/v1/google/test' ) ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'selectLanguage' => __( 'Select language', 'pandatranslate' ), 'option' => self::OPTION, 'catalog' => PandaTranslate_Features::catalog(), 'migration' => array( 'running' => __( 'Importing TranslatePress translations…', 'pandatranslate' ), 'complete' => __( 'Migration completed.', 'pandatranslate' ), 'failed' => __( 'Migration interrupted. Restarting is safe.', 'pandatranslate' ) ) ) );
+		wp_localize_script( 'pandatranslate-admin', 'PandaTranslateAdmin', array( 'glossaryUrl' => rest_url( 'pandatranslate/v1/glossary' ), 'defaultApi' => PandaTranslate_Providers::default_id(), 'noApi' => __( 'No translation API configured', 'pandatranslate' ), 'requestFailed' => __( 'Request failed.', 'pandatranslate' ), 'flagMediaTitle' => __( 'Select flag image', 'pandatranslate' ), 'flagMediaButton' => __( 'Use flag image', 'pandatranslate' ), 'testing' => __( 'Testing…', 'pandatranslate' ), 'connected' => __( 'Connection successful', 'pandatranslate' ), 'testFailed' => __( 'Connection test failed.', 'pandatranslate' ), 'batchSummary' => /* translators: %1$d: translated items, %2$d: failed items. */
+		__( '%1$d translated · %2$d failed', 'pandatranslate' ), 'cancelLabel' => __( 'Cancel translation', 'pandatranslate' ), 'cancelling' => __( 'Stopping after the current request…', 'pandatranslate' ), 'cancelled' => __( 'Translation cancelled. Saved translations are retained.', 'pandatranslate' ), 'cancelFailed' => __( 'Cancellation could not be confirmed.', 'pandatranslate' ), 'runLabel' => /* translators: %s: selected translation provider label. */
+		__( 'Translate entire website with %s', 'pandatranslate' ), 'glossary' => array( 'view' => __( 'View entry', 'pandatranslate' ), 'edit' => __( 'Edit entry', 'pandatranslate' ), 'remove' => __( 'Delete entry', 'pandatranslate' ), 'create' => __( 'Create glossary entry', 'pandatranslate' ), 'empty' => __( 'No glossary entries.', 'pandatranslate' ), 'active' => __( 'Active', 'pandatranslate' ), 'inactive' => __( 'Inactive', 'pandatranslate' ), 'failed' => __( 'The entry could not be saved.', 'pandatranslate' ), 'confirmDelete' => __( 'Delete this glossary entry?', 'pandatranslate' ) ), 'deeplTestUrl' => rest_url( 'pandatranslate/v1/deepl/test' ), 'testUrl' => esc_url_raw( rest_url( 'pandatranslate/v1/google/test' ) ), 'nonce' => wp_create_nonce( 'wp_rest' ), 'selectLanguage' => __( 'Select language', 'pandatranslate' ), 'option' => self::OPTION, 'catalog' => PandaTranslate_Features::catalog(), 'migration' => array( 'running' => __( 'Importing TranslatePress translations…', 'pandatranslate' ), 'complete' => __( 'Migration completed.', 'pandatranslate' ), 'failed' => __( 'Migration interrupted. Restarting is safe.', 'pandatranslate' ) ) ) );
 	}
 
 	public function plugin_action_links( $links ) {
@@ -265,10 +334,17 @@ final class PandaTranslate_Plugin {
 		if ( ! ( current_user_can( 'edit_posts' ) || current_user_can( 'pandatranslate_translate' ) ) || ! is_admin_bar_showing() ) return;
 		$settings = $this->settings();
 		if ( empty( $settings['show_admin_bar'] ) ) return;
-		$base = is_admin() ? home_url( '/' ) : remove_query_arg( array( 'pandatranslate', 'pt_lang' ) );
-		$url = add_query_arg( array( 'pandatranslate' => 'edit', 'pt_lang' => $settings['default_target_language'] ), $base );
+		$base = is_admin() ? home_url( '/' ) : remove_query_arg( array( 'pandatranslate', 'pt_lang', '_pt_editor_nonce' ) );
+		$language = ( is_admin() ? '' : $this->target_language() ) ?: $settings['default_target_language'];
+		$url = wp_nonce_url( add_query_arg( array( 'pandatranslate' => 'edit', 'pt_lang' => $language ), $base ), 'pandatranslate_editor', '_pt_editor_nonce' );
 		$bar->add_node( array( 'id' => 'pandatranslate', 'title' => '<span class="ab-icon dashicons-translation" aria-hidden="true"></span><span class="ab-label">' . esc_html__( 'Translate page', 'pandatranslate' ) . '</span>', 'href' => esc_url( $url ), 'meta' => array( 'class' => 'pandatranslate-admin-bar' ) ) );
 		$bar->add_node( array( 'parent' => 'pandatranslate', 'id' => 'pandatranslate-settings', 'title' => esc_html__( 'Settings', 'pandatranslate' ), 'href' => admin_url( 'admin.php?page=pandatranslate-settings' ) ) );
+	}
+
+	/** Explain where an editor-only fatal occurred, without exposing server paths or error contents. */
+	public function editor_error_message( $message, $error ) {
+		if ( ! current_user_can( 'manage_options' ) || ! self::editing_request() || empty( $error['file'] ) ) return $message;
+		return $message . '<p><code>' . esc_html( basename( $error['file'] ) . ':' . absint( $error['line'] ?? 0 ) ) . '</code></p>';
 	}
 
 	public function settings_page() {
@@ -276,30 +352,33 @@ final class PandaTranslate_Plugin {
 		$s = $this->settings();
 		if ( ! empty( $s['google_api_key_encrypted'] ) && empty( $s['google_api_key_last4'] ) ) { $legacy_key = $this->decrypt_secret( $s['google_api_key_encrypted'] ); if ( ! is_wp_error( $legacy_key ) && '' !== $legacy_key ) { $s['google_api_key_last4'] = substr( $legacy_key, -4 ); update_option( self::OPTION, $s, false ); } }
 		$has_translatepress = class_exists( 'PandaTranslate_Migration_Sources' ) ? ! empty( PandaTranslate_Migration_Sources::available() ) : ! empty( PandaTranslate_Migration::tables() );
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing/display selector or escaped numeric notice. Values are sanitized/allowlisted; no state change is authorized by this GET value.
 		$page = sanitize_key( wp_unslash( $_GET['page'] ?? 'pandatranslate' ) );
 		$defaults = array( 'pandatranslate' => 'general', 'pandatranslate-translation' => 'automation', 'pandatranslate-glossary' => 'glossary', 'pandatranslate-settings' => 'preferences' );
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing/display selector or escaped numeric notice. Values are sanitized/allowlisted; no state change is authorized by this GET value.
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : ( $defaults[$page] ?? 'general' );
 		$allowed_tabs = array( 'general', 'preferences', 'switcher', 'google', 'automation', 'glossary', 'mcp', 'advanced', 'woocommerce' ); if ( $has_translatepress ) $allowed_tabs[] = 'migration';
 		if ( 'mcp' === $tab ) $tab = 'advanced';
 		if ( 'license' === $tab || ( 'general' === $tab && 'pandatranslate-settings' === $page ) ) $tab = 'preferences';
 		if ( ! in_array( $tab, $allowed_tabs, true ) ) $tab = 'general';
-		$editor_url = add_query_arg( array( 'pandatranslate' => 'edit', 'pt_lang' => $s['default_target_language'] ), home_url( '/' ) );
+		$editor_url = wp_nonce_url( add_query_arg( array( 'pandatranslate' => 'edit', 'pt_lang' => $s['default_target_language'] ), home_url( '/' ) ), 'pandatranslate_editor', '_pt_editor_nonce' );
 		$system_checks = $this->system_checks();
 		$critical_issues = array_filter( $system_checks, function ( $check ) { return 'error' === $check['status']; } );
 		?>
 		<div class="wrap contactpanda-wrap pandatranslate-admin">
-			<header class="pandatranslate-admin-header"><img class="pandatranslate-mascot" src="<?php echo esc_url( defined( 'PANDATRANSLATE_MULTILINGUAL_URL' ) ? PANDATRANSLATE_MULTILINGUAL_URL . 'assets/mascot.png' : PANDATRANSLATE_URL . 'assets/mascots/free.png' ); ?>" alt=""><div><h1><?php esc_html_e( 'PandaTranslate', 'pandatranslate' ); ?></h1><p><?php esc_html_e( 'Configure languages and open the visual translation editor.', 'pandatranslate' ); ?></p></div><a class="contactpanda-large-action pandatranslate-action" data-contactpanda-action-mode="labelled" data-contactpanda-action="edit" href="<?php echo esc_url( $editor_url ); ?>"><span class="dashicons dashicons-edit" aria-hidden="true"></span><?php esc_html_e( 'Open translation editor', 'pandatranslate' ); ?></a></header>
+			<header class="pandatranslate-admin-header"><img class="pandatranslate-mascot" src="<?php echo esc_url( defined( 'PANDATRANSLATE_MULTILINGUAL_URL' ) ? PANDATRANSLATE_MULTILINGUAL_URL . 'assets/mascot.png' : PANDATRANSLATE_URL . 'assets/mascots/free.png' ); ?>" alt=""><div><h1><?php esc_html_e( 'Panda Translate', 'pandatranslate' ); ?></h1><p><?php esc_html_e( 'Configure languages and open the visual translation editor.', 'pandatranslate' ); ?></p></div><a class="contactpanda-large-action pandatranslate-action" data-contactpanda-action-mode="labelled" data-contactpanda-action="edit" href="<?php echo esc_url( $editor_url ); ?>"><span class="dashicons dashicons-edit" aria-hidden="true"></span><?php esc_html_e( 'Open translation editor', 'pandatranslate' ); ?></a></header>
 			<?php settings_errors(); ?>
-			<?php if ( $critical_issues ) : ?><div class="notice notice-error pandatranslate-system-warning"><p><strong><?php esc_html_e( 'PandaTranslate needs attention.', 'pandatranslate' ); ?></strong> <?php echo esc_html( implode( ' ', wp_list_pluck( $critical_issues, 'message' ) ) ); ?> <a href="<?php echo esc_url( admin_url( 'admin.php?page=pandatranslate-settings&tab=advanced' ) ); ?>"><?php esc_html_e( 'Open system status', 'pandatranslate' ); ?></a></p></div><?php endif; ?>
+			<?php if ( $critical_issues ) : ?><div class="notice notice-error pandatranslate-system-warning"><p><strong><?php esc_html_e( 'Panda Translate needs attention.', 'pandatranslate' ); ?></strong> <?php echo esc_html( implode( ' ', wp_list_pluck( $critical_issues, 'message' ) ) ); ?> <a href="<?php echo esc_url( admin_url( 'admin.php?page=pandatranslate-settings&tab=advanced' ) ); ?>"><?php esc_html_e( 'Open system status', 'pandatranslate' ); ?></a></p></div><?php endif; ?>
             <?php if ( ! in_array( $tab, array( 'general', 'automation', 'glossary' ), true ) ) : ?>
-            <nav class="nav-tab-wrapper" aria-label="<?php esc_attr_e( 'PandaTranslate settings', 'pandatranslate' ); ?>"><?php $navigation_tabs = array( 'preferences' => __( 'General', 'pandatranslate' ), 'switcher' => __( 'Language switcher', 'pandatranslate' ), 'google' => __( 'Translation APIs', 'pandatranslate' ), 'woocommerce' => 'WooCommerce' ); if ( $has_translatepress ) $navigation_tabs['migration'] = __( 'Migration', 'pandatranslate' ); $navigation_tabs['advanced'] = __( 'System status', 'pandatranslate' ); foreach ( $navigation_tabs as $tab_key => $tab_label ) : ?><a class="nav-tab <?php echo $tab_key === $tab ? 'nav-tab-active' : ''; ?>" href="<?php echo esc_url( admin_url( 'admin.php?page=pandatranslate-settings&tab=' . $tab_key ) ); ?>"><?php echo esc_html( $tab_label ); ?></a><?php endforeach; ?></nav>
+            <nav class="nav-tab-wrapper" aria-label="<?php esc_attr_e( 'Panda Translate settings', 'pandatranslate' ); ?>"><?php $navigation_tabs = array( 'preferences' => __( 'General', 'pandatranslate' ), 'switcher' => __( 'Language switcher', 'pandatranslate' ), 'google' => __( 'Translation APIs', 'pandatranslate' ), 'woocommerce' => 'WooCommerce' ); if ( $has_translatepress ) $navigation_tabs['migration'] = __( 'Migration', 'pandatranslate' ); $navigation_tabs['advanced'] = __( 'System status', 'pandatranslate' ); foreach ( $navigation_tabs as $tab_key => $tab_label ) : ?><a class="nav-tab <?php echo $tab_key === $tab ? 'nav-tab-active' : ''; ?>" href="<?php echo esc_url( admin_url( 'admin.php?page=pandatranslate-settings&tab=' . $tab_key ) ); ?>"><?php echo esc_html( $tab_label ); ?></a><?php endforeach; ?></nav>
             <?php endif; ?>
             <?php if ( class_exists( 'PandaTranslate_Edition' ) ) PandaTranslate_Edition::promotion(); ?>
 
 			<div class="pandatranslate-grid">
-				<?php if ( in_array( $tab, array( 'preferences', 'woocommerce' ), true ) ) : ?><div class="pandatranslate-card"><?php else : ?><form method="post" action="<?php echo esc_url( 'migration' === $tab ? admin_url( 'admin-post.php' ) : 'options.php' ); ?>" class="pandatranslate-card"><?php endif; ?>
-					<?php if ( 'migration' === $tab ) : ?><input type="hidden" name="action" value="pandatranslate_import_translatepress"><?php wp_nonce_field( 'pandatranslate_import_translatepress' ); ?><?php elseif ( ! in_array( $tab, array( 'preferences', 'woocommerce' ), true ) ) : settings_fields( 'pandatranslate' ); endif; ?>
-					<input type="hidden" name="<?php echo esc_attr( self::OPTION ); ?>[_section]" value="<?php echo esc_attr( $tab ); ?>">
+				<?php if ( 'general' === $tab ) $this->render_dashboard_overview( $s ); ?>
+				<?php if ( in_array( $tab, array( 'preferences', 'woocommerce', 'google' ), true ) ) : ?><div class="pandatranslate-card"><?php else : ?><form method="post" action="<?php echo esc_url( 'migration' === $tab ? admin_url( 'admin-post.php' ) : 'options.php' ); ?>" class="pandatranslate-card"><?php endif; ?>
+					<?php if ( 'migration' === $tab ) : ?><input type="hidden" name="action" value="pandatranslate_import_translatepress"><?php wp_nonce_field( 'pandatranslate_import_translatepress' ); ?><?php elseif ( ! in_array( $tab, array( 'preferences', 'woocommerce', 'google' ), true ) ) : settings_fields( 'pandatranslate' ); endif; ?>
+					<?php if ( 'google' !== $tab ) : ?><input type="hidden" name="<?php echo esc_attr( self::OPTION ); ?>[_section]" value="<?php echo esc_attr( $tab ); ?>"><?php endif; ?>
 					<?php if ( 'preferences' === $tab ) : ?>
 					<?php $this->render_general_preferences( $s ); ?>
 					<?php elseif ( 'general' === $tab ) : ?>
@@ -327,8 +406,19 @@ final class PandaTranslate_Plugin {
 					<?php elseif ( 'automation' === $tab ) : ?>
 					<h2><?php esc_html_e( 'Automatic translation', 'pandatranslate' ); ?></h2><p><?php esc_html_e( 'Automatically collect and translate newly published or updated content with the configured translation API.', 'pandatranslate' ); ?></p>
 					<label class="pandatranslate-check"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[auto_enabled]" value="1" <?php checked( $s['auto_enabled'], 1 ); ?>><span><?php esc_html_e( 'Automatically translate new and updated content', 'pandatranslate' ); ?></span></label>
-					<h3><?php esc_html_e( 'Content types', 'pandatranslate' ); ?></h3><?php foreach ( get_post_types( array( 'public' => true ), 'objects' ) as $post_type ) : ?><label class="pandatranslate-check"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[auto_post_types][]" value="<?php echo esc_attr( $post_type->name ); ?>" <?php checked( in_array( $post_type->name, (array) $s['auto_post_types'], true ) ); ?>><span><?php echo esc_html( $post_type->labels->name ); ?></span></label><?php endforeach; ?>
-					<label class="pandatranslate-check"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[auto_publish]" value="1" <?php checked( $s['auto_publish'], 1 ); ?>><span><?php esc_html_e( 'Publish automatic translations immediately', 'pandatranslate' ); ?></span></label><p><small><?php esc_html_e( 'Recommended: leave disabled so translations remain automatic drafts until reviewed.', 'pandatranslate' ); ?></small></p>
+					<h3 id="pandatranslate-content-types-heading"><?php esc_html_e( 'Content types', 'pandatranslate' ); ?></h3>
+					<div class="pandatranslate-content-types" role="group" aria-labelledby="pandatranslate-content-types-heading">
+						<?php foreach ( get_post_types( array( 'public' => true ), 'objects' ) as $post_type ) : ?>
+							<label class="pandatranslate-check">
+								<input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[auto_post_types][]" value="<?php echo esc_attr( $post_type->name ); ?>" <?php checked( in_array( $post_type->name, (array) $s['auto_post_types'], true ) ); ?>>
+								<span><?php echo esc_html( $post_type->labels->name ); ?></span>
+							</label>
+						<?php endforeach; ?>
+					</div>
+					<div class="pandatranslate-content-publishing">
+						<label class="pandatranslate-check"><input type="checkbox" name="<?php echo esc_attr( self::OPTION ); ?>[auto_publish]" value="1" aria-describedby="pandatranslate-content-publishing-help" <?php checked( $s['auto_publish'], 1 ); ?>><span><?php esc_html_e( 'Publish automatic translations immediately', 'pandatranslate' ); ?></span></label>
+						<p id="pandatranslate-content-publishing-help" class="description"><?php esc_html_e( 'Turn off to save new automatic translations as drafts for review.', 'pandatranslate' ); ?></p>
+					</div>
 					<?php $this->render_api_selector( self::OPTION . '[auto_provider]', 'pandatranslate-run-api' ); $this->render_translation_progress(); ?>
 					<section class="pandatranslate-site-actions"><h3><?php esc_html_e( 'Translate existing website', 'pandatranslate' ); ?></h3><p><?php esc_html_e( 'Queues all published content of the selected types for the selected translation API.', 'pandatranslate' ); ?></p>
 					<p class="pandatranslate-run-provider"><span><?php esc_html_e( 'Translation API', 'pandatranslate' ); ?></span><strong data-api-run-label><?php echo esc_html( PandaTranslate_Providers::label( PandaTranslate_Providers::default_id() ) ); ?></strong></p><div class="pandatranslate-site-action-grid">
@@ -336,14 +426,16 @@ final class PandaTranslate_Plugin {
 					<button type="submit" class="contactpanda-large-action" data-contactpanda-action="start" data-contactpanda-action-mode="labelled" data-translate-site name="action" value="pandatranslate_translate_site" formaction="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" <?php disabled( ! PandaTranslate_Providers::choices() ); ?>><span class="dashicons dashicons-controls-play"></span><span><?php esc_html_e( 'Translate entire website', 'pandatranslate' ); ?></span></button>
 					<?php $this->render_all_languages_action(); ?></div>
 					<div data-site-job data-nonce="<?php echo esc_attr( wp_create_nonce( 'pandatranslate_language_batch' ) ); ?>"><?php PandaTranslate_Site_Progress::render(); ?></div>
-					<?php if ( isset( $_GET['queued'] ) ) : ?><p class="is-ok"><?php echo esc_html( sprintf( __( '%d content items were queued.', 'pandatranslate' ), absint( $_GET['queued'] ) ) ); ?></p><?php endif; ?>
+					<?php /* phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing/display selector or escaped numeric notice. Values are sanitized/allowlisted; no state change is authorized by this GET value. */ if ( isset( $_GET['queued'] ) ) : ?><p class="is-ok"><?php echo esc_html( sprintf( /* translators: %d: number of queued content items. */
+		__( '%d content items were queued.', 'pandatranslate' ), absint( $_GET['queued'] ) ) ); ?></p><?php /* phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing/display selector or escaped numeric notice. Values are sanitized/allowlisted; no state change is authorized by this GET value. */ endif; ?>
 					</section>
 					<?php elseif ( 'glossary' === $tab ) : ?>
 					<?php $this->render_glossary(); ?>
 					<?php elseif ( 'migration' === $tab ) : ?>
-					<?php if ( isset( $_GET['imported'] ) ) : ?><div class="notice notice-success inline"><p><?php echo esc_html( sprintf( __( '%1$d translations imported; %2$d existing or invalid entries skipped.', 'pandatranslate' ), absint( $_GET['imported'] ), absint( $_GET['skipped'] ?? 0 ) ) ); ?></p></div><?php endif; ?><?php PandaTranslate_Migration_Sources::render(); ?>
+					<?php /* phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing/display selector or escaped numeric notice. Values are sanitized/allowlisted; no state change is authorized by this GET value. */ if ( isset( $_GET['imported'] ) ) : ?><div class="notice notice-success inline"><p><?php echo esc_html( sprintf( /* translators: %1$d: imported translations, %2$d: skipped entries. */
+		__( '%1$d translations imported; %2$d existing or invalid entries skipped.', 'pandatranslate' ), absint( $_GET['imported'] ), absint( $_GET['skipped'] ?? 0 ) ) ); ?></p></div><?php /* phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing/display selector or escaped numeric notice. Values are sanitized/allowlisted; no state change is authorized by this GET value. */ endif; ?><?php PandaTranslate_Migration_Sources::render(); ?>
 					<?php elseif ( 'woocommerce' === $tab ) : ?>
-                    <?php if ( has_action( 'pandatranslate_settings_' . $tab ) ) do_action( 'pandatranslate_settings_' . $tab ); else { echo '<h2>' . esc_html( 'license' === $tab ? __( 'License', 'pandatranslate' ) : 'WooCommerce' ) . '</h2><p>' . esc_html__( 'Available with PandaTranslate Multilingual. Free requires no paid license.', 'pandatranslate' ) . '</p>'; } ?>
+                    <?php if ( has_action( 'pandatranslate_settings_' . $tab ) ) do_action( 'pandatranslate_settings_' . $tab ); else { echo '<h2>' . esc_html( 'license' === $tab ? __( 'License', 'pandatranslate' ) : 'WooCommerce' ) . '</h2><p>' . esc_html__( 'Available with Panda Translate Multilingual. Free requires no paid license.', 'pandatranslate' ) . '</p>'; } ?>
                     <?php else : ?>
 					<h2><?php esc_html_e( 'System status', 'pandatranslate' ); ?></h2>
 					<p><?php esc_html_e( 'Technical checks for translation, background processing, URLs and SEO integrations.', 'pandatranslate' ); ?></p>
@@ -351,8 +443,8 @@ final class PandaTranslate_Plugin {
 					<div class="pandatranslate-note"><strong><?php esc_html_e( 'Troubleshooting', 'pandatranslate' ); ?></strong><p><?php esc_html_e( 'If the editor opens but no content can be selected, check the PHP DOM extension first. URL rules can be refreshed by saving WordPress permalinks once.', 'pandatranslate' ); ?></p></div>
 					<?php PandaTranslate_Edition::render_update_status(); $this->render_mcp(); ?>
 					<?php endif; ?>
-					<?php if ( ! in_array( $tab, array( 'mcp', 'migration', 'advanced', 'glossary', 'preferences', 'woocommerce' ), true ) ) : ?><div class="pandatranslate-settings-actions"><button type="submit" class="contactpanda-large-action pandatranslate-action" data-contactpanda-action-mode="labelled" data-contactpanda-action="save"><span class="dashicons dashicons-saved" aria-hidden="true"></span><?php esc_html_e( 'Save settings', 'pandatranslate' ); ?></button></div><?php endif; ?>
-				</<?php echo in_array( $tab, array( 'preferences', 'woocommerce' ), true ) ? 'div' : 'form'; ?>>
+					<?php if ( ! in_array( $tab, array( 'mcp', 'migration', 'advanced', 'glossary', 'preferences', 'woocommerce', 'google' ), true ) ) : ?><div class="pandatranslate-settings-actions"><?php if ( 'general' === $tab ) : ?><a class="contactpanda-large-action" data-contactpanda-action="start" data-contactpanda-action-mode="labelled" href="<?php echo esc_url( admin_url( 'admin.php?page=pandatranslate-translation#pandatranslate-translation-progress' ) ); ?>"><?php esc_html_e( 'Automatic translation', 'pandatranslate' ); ?></a><?php endif; ?><button type="submit" class="contactpanda-large-action pandatranslate-action" data-contactpanda-action-mode="labelled" data-contactpanda-action="save"><span class="dashicons dashicons-saved" aria-hidden="true"></span><?php esc_html_e( 'Save settings', 'pandatranslate' ); ?></button></div><?php endif; ?>
+				</<?php echo in_array( $tab, array( 'preferences', 'woocommerce', 'google' ), true ) ? 'div' : 'form'; ?>>
 			</div>
 		</div>
 		<?php
@@ -361,7 +453,7 @@ final class PandaTranslate_Plugin {
 	private function render_general_preferences( $s ) {
 		echo '<h2>' . esc_html__( 'General', 'pandatranslate' ) . '</h2>';
 		if ( has_action( 'pandatranslate_settings_license' ) ) do_action( 'pandatranslate_settings_license' );
-		else echo '<section><h3>' . esc_html__( 'License status', 'pandatranslate' ) . '</h3><p>' . esc_html__( 'PandaTranslate — no license required.', 'pandatranslate' ) . '</p></section>';
+		else echo '<section><h3>' . esc_html__( 'License status', 'pandatranslate' ) . '</h3><p>' . esc_html__( 'Panda Translate — no license required.', 'pandatranslate' ) . '</p></section>';
 		echo '<section class="pandatranslate-general-detection"><h3>' . esc_html__( 'Browser language detection', 'pandatranslate' ) . '</h3><form method="post" action="' . esc_url( admin_url( 'options.php' ) ) . '">';
 		settings_fields( 'pandatranslate' );
 		echo '<input type="hidden" name="' . esc_attr( self::OPTION ) . '[_section]" value="preferences"><label><span>' . esc_html__( 'Visitor language behavior', 'pandatranslate' ) . '</span><select name="' . esc_attr( self::OPTION ) . '[language_suggestion]">';
@@ -372,8 +464,8 @@ final class PandaTranslate_Plugin {
 		echo '</select></label>';
 		echo '<p class="description">' . esc_html__( 'Only active languages with published translations are used. Explicit language links and a manually selected language take priority over automatic detection.', 'pandatranslate' ) . '</p>';
 		echo '<p class="description">' . esc_html__( 'Manual switching remains available in every mode. Suggestions can be accepted or dismissed; automatic switching runs once per session unless a manual language choice is saved.', 'pandatranslate' ) . '</p>';
-		echo '<p class="description">' . esc_html__( 'Country detection uses server GeoIP data or an existing local WooCommerce geolocation database. Without a country match, the combined mode uses the browser language. No external geolocation service is contacted by PandaTranslate.', 'pandatranslate' ) . '</p>';
-		if ( ! PandaTranslate_Edition::multilingual() ) echo '<p class="description">' . esc_html__( 'Language detection requires a valid PandaTranslate Multilingual license. The selection is retained until activation.', 'pandatranslate' ) . '</p>';
+		echo '<p class="description">' . esc_html__( 'Country detection uses server GeoIP data or an existing local WooCommerce geolocation database. Without a country match, the combined mode uses the browser language. No external geolocation service is contacted by Panda Translate.', 'pandatranslate' ) . '</p>';
+		if ( ! PandaTranslate_Edition::multilingual() ) echo '<p class="description">' . esc_html__( 'Language detection requires a valid Panda Translate Multilingual license. The selection is retained until activation.', 'pandatranslate' ) . '</p>';
 		echo '<div class="pandatranslate-settings-actions"><button type="submit" class="contactpanda-large-action" data-contactpanda-action="save" data-contactpanda-action-mode="labelled">' . esc_html__( 'Save settings', 'pandatranslate' ) . '</button></div></form></section>';
 	}
 
@@ -383,7 +475,7 @@ final class PandaTranslate_Plugin {
 					<p><?php esc_html_e( 'Royal MCP, WordPress Abilities transports such as miniOrange, and the standalone MCP endpoint can be used simultaneously. Each connection retains its own access policy.', 'pandatranslate' ); ?></p>
 					<?php $this->status_row( 'Royal MCP', defined( 'ROYAL_MCP_VERSION' ) ? ROYAL_MCP_VERSION : __( 'Missing', 'pandatranslate' ), defined( 'ROYAL_MCP_VERSION' ) && version_compare( ROYAL_MCP_VERSION, '1.5.11', '>=' ) ? 'ok' : 'neutral' ); ?>
 					<label><span><?php esc_html_e( 'Standalone endpoint', 'pandatranslate' ); ?></span><input class="large-text code" readonly value="<?php echo esc_attr( PandaTranslate_MCP::endpoint() ); ?>"></label>
-					<h3>Royal MCP</h3><p><?php esc_html_e( 'With Royal MCP 1.5.11 or later active, PandaTranslate tools appear on the existing Royal connection. Royal permissions and read-only restrictions also apply.', 'pandatranslate' ); ?></p>
+					<h3>Royal MCP</h3><p><?php esc_html_e( 'With Royal MCP 1.5.11 or later active, Panda Translate tools appear on the existing Royal connection. Royal permissions and read-only restrictions also apply.', 'pandatranslate' ); ?></p>
 					<label><span><?php esc_html_e( 'Royal MCP endpoint', 'pandatranslate' ); ?></span><input class="large-text code" readonly value="<?php echo esc_attr( rest_url( 'royal-mcp/v1/mcp' ) ); ?>"></label>
 					<p><?php esc_html_e( 'Read a translation before editing. Saving requires its current revision and returns the verified saved translation.', 'pandatranslate' ); ?></p>
 					<div class="pandatranslate-note"><strong><?php esc_html_e( 'Available tools', 'pandatranslate' ); ?></strong><p><?php foreach ( PandaTranslate_MCP::tools() as $mcp_tool ) echo '<code>' . esc_html( $mcp_tool['name'] ) . '</code><br>'; ?></p></div>
@@ -396,8 +488,11 @@ final class PandaTranslate_Plugin {
 
 	private function render_api_settings( $s ) {
 		echo '<h2>' . esc_html__( 'Translation APIs', 'pandatranslate' ) . '</h2><p>' . esc_html__( 'Multiple APIs can be enabled simultaneously. The API is selected for each translation run.', 'pandatranslate' ) . '</p>';
-		foreach ( array( 'v2', 'v3' ) as $edition ) echo '<label class="pandatranslate-check"><input type="checkbox" name="' . esc_attr( self::OPTION . '[google_' . $edition . '_enabled]' ) . '" value="1" ' . checked( $s['google_' . $edition . '_enabled'], 1, false ) . '><span>' . esc_html( sprintf( __( 'Enable %s', 'pandatranslate' ), PandaTranslate_Providers::label( 'google-' . $edition ) ) ) . '</span></label>';
-		echo '<div class="pandatranslate-api-settings"><label class="pandatranslate-api-row"><span>' . esc_html__( 'API settings', 'pandatranslate' ) . '</span><select data-google-edition name="' . esc_attr( self::OPTION . '[google_api_version]' ) . '">';
+		echo '<div class="pandatranslate-api-settings"><div class="pandatranslate-api-grid">';
+		$this->open_api_provider_form( 'google', 'Google Translate' );
+		foreach ( array( 'v2', 'v3' ) as $edition ) echo '<label class="pandatranslate-check"><input type="checkbox" name="' . esc_attr( self::OPTION . '[google_' . $edition . '_enabled]' ) . '" value="1" ' . checked( $s['google_' . $edition . '_enabled'], 1, false ) . '><span>' . esc_html( sprintf( /* translators: %s: translation provider label. */
+		__( 'Enable %s', 'pandatranslate' ), PandaTranslate_Providers::label( 'google-' . $edition ) ) ) . '</span></label>';
+		echo '<label class="pandatranslate-api-row"><span>' . esc_html__( 'API settings', 'pandatranslate' ) . '</span><select data-google-edition name="' . esc_attr( self::OPTION . '[google_api_version]' ) . '">';
 		foreach ( array( 'v2', 'v3' ) as $edition ) echo '<option value="' . esc_attr( $edition ) . '" ' . selected( $s['google_api_version'], $edition, false ) . '>' . esc_html( PandaTranslate_Providers::label( 'google-' . $edition ) ) . '</option>';
 		echo '</select></label>';
 		foreach ( array( 'v2', 'v3' ) as $edition ) {
@@ -417,15 +512,31 @@ final class PandaTranslate_Plugin {
 			$this->status_row( __( 'Configuration status', 'pandatranslate' ), is_wp_error( $ready ) ? $ready->get_error_message() : __( 'Ready', 'pandatranslate' ), is_wp_error( $ready ) ? 'error' : 'ok' );
 			echo '<button type="button" class="contactpanda-large-action" data-contactpanda-action="test" data-contactpanda-action-mode="labelled" data-google-test="' . esc_attr( $edition ) . '"><span class="dashicons dashicons-admin-tools" aria-hidden="true"></span>' . esc_html( 'v2' === $edition ? __( 'Test API key', 'pandatranslate' ) : __( 'Run connection test', 'pandatranslate' ) ) . '</button><p data-google-result role="status">' . esc_html( $test['error'] ?? '' ) . '</p></section>';
 		}
-		echo '<section><h3>DeepL</h3><label class="pandatranslate-check"><input type="checkbox" name="' . esc_attr( self::OPTION . '[deepl_enabled]' ) . '" value="1" ' . checked( $s['deepl_enabled'], 1, false ) . '>' . esc_html__( 'Enable DeepL', 'pandatranslate' ) . '</label><label class="pandatranslate-api-row"><span>' . esc_html__( 'DeepL API plan', 'pandatranslate' ) . '</span><select name="' . esc_attr( self::OPTION . '[deepl_endpoint]' ) . '"><option value="free" ' . selected( $s['deepl_endpoint'], 'free', false ) . '>DeepL API Free</option><option value="pro" ' . selected( $s['deepl_endpoint'], 'pro', false ) . '>DeepL API Pro</option></select></label>';
+		$this->close_api_provider_form();
+		$this->open_api_provider_form( 'deepl', 'DeepL' );
+		echo '<label class="pandatranslate-check"><input type="checkbox" name="' . esc_attr( self::OPTION . '[deepl_enabled]' ) . '" value="1" ' . checked( $s['deepl_enabled'], 1, false ) . '>' . esc_html__( 'Enable DeepL', 'pandatranslate' ) . '</label><label class="pandatranslate-api-row"><span>' . esc_html__( 'DeepL API plan', 'pandatranslate' ) . '</span><select name="' . esc_attr( self::OPTION . '[deepl_endpoint]' ) . '"><option value="free" ' . selected( $s['deepl_endpoint'], 'free', false ) . '>DeepL API Free</option><option value="pro" ' . selected( $s['deepl_endpoint'], 'pro', false ) . '>DeepL API Pro</option></select></label>';
 		if ( $s['deepl_key_encrypted'] ) echo '<div class="pandatranslate-key-mask">•••• •••• <code>' . esc_html( $s['deepl_key_last4'] ) . '</code></div>';
 		echo '<label class="pandatranslate-api-row"><span>' . esc_html__( 'Enter or replace DeepL API key', 'pandatranslate' ) . '</span><input type="password" autocomplete="new-password" name="' . esc_attr( self::OPTION . '[deepl_key]' ) . '"></label><label class="pandatranslate-check"><input type="checkbox" name="' . esc_attr( self::OPTION . '[deepl_key_remove]' ) . '" value="1">' . esc_html__( 'Delete stored DeepL API key', 'pandatranslate' ) . '</label>';
 		$test = $s['deepl_test'] ?? array();
-		echo '<p>' . esc_html__( 'Last key test', 'pandatranslate' ) . ': <strong>' . esc_html( empty( $test ) ? __( 'Not tested', 'pandatranslate' ) : ( 'valid' === $test['status'] ? __( 'Works', 'pandatranslate' ) : __( 'Failed', 'pandatranslate' ) ) . ' · ' . ( $test['time'] ?? '' ) ) . '</strong></p><button type="button" class="contactpanda-large-action" data-contactpanda-action="test" data-contactpanda-action-mode="labelled" data-deepl-test>' . esc_html__( 'Test API key', 'pandatranslate' ) . '</button><p data-deepl-result role="status">' . esc_html( $test['error'] ?? '' ) . '</p></section>';
+		echo '<p>' . esc_html__( 'Last key test', 'pandatranslate' ) . ': <strong>' . esc_html( empty( $test ) ? __( 'Not tested', 'pandatranslate' ) : ( 'valid' === $test['status'] ? __( 'Works', 'pandatranslate' ) : __( 'Failed', 'pandatranslate' ) ) . ' · ' . ( $test['time'] ?? '' ) ) . '</strong></p><button type="button" class="contactpanda-large-action" data-contactpanda-action="test" data-contactpanda-action-mode="labelled" data-deepl-test>' . esc_html__( 'Test API key', 'pandatranslate' ) . '</button><p data-deepl-result role="status">' . esc_html( $test['error'] ?? '' ) . '</p>';
+		$this->close_api_provider_form();
 		$usage = $this->provider_usage();
-		echo '</div><h3>' . esc_html__( 'Translation usage', 'pandatranslate' ) . '</h3>';
+		echo '</div></div><h3>' . esc_html__( 'Translation usage', 'pandatranslate' ) . '</h3>';
 		$this->status_row( __( 'Characters sent to translation APIs', 'pandatranslate' ), number_format_i18n( $usage['characters'] ) );
-		$this->status_row( __( 'Words (PandaTranslate count)', 'pandatranslate' ), number_format_i18n( $usage['words'] ) );
+		$this->status_row( __( 'Words (Panda Translate count)', 'pandatranslate' ), number_format_i18n( $usage['words'] ) );
+	}
+
+	private function open_api_provider_form( $provider, $label ) {
+		$id = 'pandatranslate-' . $provider . '-provider';
+		echo '<form class="pandatranslate-api-provider" method="post" action="' . esc_url( admin_url( 'options.php' ) ) . '" aria-labelledby="' . esc_attr( $id ) . '">';
+		settings_fields( 'pandatranslate' );
+		echo '<input type="hidden" name="' . esc_attr( self::OPTION ) . '[_section]" value="google">';
+		echo '<input type="hidden" name="' . esc_attr( self::OPTION ) . '[_api_provider]" value="' . esc_attr( $provider ) . '">';
+		echo '<h3 id="' . esc_attr( $id ) . '">' . esc_html( $label ) . '</h3>';
+	}
+
+	private function close_api_provider_form() {
+		echo '<div class="pandatranslate-settings-actions"><button type="submit" class="contactpanda-large-action" data-contactpanda-action="save" data-contactpanda-action-mode="labelled">' . esc_html__( 'Save settings', 'pandatranslate' ) . '</button></div></form>';
 	}
 
 	private function render_api_selector( $name = '', $id = '' ) {
@@ -435,6 +546,7 @@ final class PandaTranslate_Plugin {
 		foreach ( $choices as $key => $label ) echo '<option value="' . esc_attr( $key ) . '" ' . selected( $selected, $key, false ) . '>' . esc_html( $label ) . '</option>';
 		echo '</select></label>';
 	}
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Read-only schema existence check against the fixed plugin-owned table, bound through wpdb; schema changes must be visible immediately.
 	private function table_exists() { global $wpdb; $table = PandaTranslate_Repository::table(); return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ); }
 
 	private function system_checks() {
@@ -462,15 +574,55 @@ final class PandaTranslate_Plugin {
 		);
 	}
 
+	private function render_dashboard_overview( $settings ) {
+		$types = array_replace( array( 'page' => null, 'post' => null, 'product' => null ), get_post_types( array( 'public' => true ), 'objects' ) );
+		unset( $types['attachment'] );
+		$enabled_apis = wp_list_pluck( wp_list_filter( PandaTranslate_Providers::all(), array( 'enabled' => true ) ), 'label' );
+		if ( isset( $enabled_apis['deepl'] ) ) {
+			$enabled_apis['deepl'] = 'pro' === $settings['deepl_endpoint'] ? 'DeepL API Pro (v2)' : 'DeepL API Free (v2)';
+		}
+		?>
+		<?php echo '<section class="pandatranslate-card"><h2>' . esc_html__( 'New in this version', 'pandatranslate' ) . ' ' . esc_html( PANDATRANSLATE_VERSION ) . '</h2><ul class="ul-disc"><li>' . esc_html__( 'Use the names Panda Language Switcher and Panda Language Menu in supported page builders.', 'pandatranslate' ) . '</li></ul><p><a href="' . esc_url( 'https://pandacosmo.com/pandatranslate-changelog/#version-' . PANDATRANSLATE_VERSION ) . '">' . esc_html__( 'View changelog', 'pandatranslate' ) . '</a></p></section>'; ?>
+			<section class="pandatranslate-card pandatranslate-dashboard-overview" aria-labelledby="pandatranslate-overview-title">
+			<h2 id="pandatranslate-overview-title"><?php esc_html_e( 'Website overview', 'pandatranslate' ); ?></h2>
+			<h3><?php esc_html_e( 'Published content', 'pandatranslate' ); ?></h3>
+			<dl class="pandatranslate-dashboard-metrics">
+				<?php foreach ( array_filter( $types ) as $type ) : ?>
+					<div><dt><?php echo esc_html( $type->labels->name ); ?></dt><dd><?php echo esc_html( number_format_i18n( (int) ( wp_count_posts( $type->name )->publish ?? 0 ) ) ); ?></dd></div>
+				<?php endforeach; ?>
+			</dl>
+			<h3><?php esc_html_e( 'Translation', 'pandatranslate' ); ?></h3>
+			<dl class="pandatranslate-dashboard-metrics">
+				<div><dt><?php esc_html_e( 'Recorded source characters', 'pandatranslate' ); ?></dt><dd><?php echo esc_html( number_format_i18n( $this->repository->source_character_total() ) ); ?></dd></div>
+				<div>
+					<dt><?php esc_html_e( 'Enabled translation APIs', 'pandatranslate' ); ?></dt>
+					<dd>
+						<span><?php echo esc_html( number_format_i18n( count( $enabled_apis ) ) ); ?></span>
+						<?php if ( $enabled_apis ) : ?>
+							<ul class="pandatranslate-dashboard-apis">
+								<?php foreach ( $enabled_apis as $label ) : ?><li><?php echo esc_html( $label ); ?></li><?php endforeach; ?>
+							</ul>
+						<?php endif; ?>
+					</dd>
+				</div>
+			</dl>
+		</section>
+		<?php
+	}
+
 	private function render_language_settings() {
 		echo '<p hidden role="status" data-language-limit-message>' . esc_html__( 'Free includes the source language and one translation language. Existing additional language data remains stored.', 'pandatranslate' ) . '</p>';
+		$limited = class_exists( 'PandaTranslate_Edition' ) && ! PandaTranslate_Edition::multilingual();
+		if ( $limited ) {
+			echo '<p class="description pandatranslate-language-notice" role="status" data-language-activation-feedback data-message="' . esc_attr__( 'Deactivate the current translation language before activating another, or activate Panda Translate Multilingual to use multiple translation languages.', 'pandatranslate' ) . '"></p>';
+		}
 		$rows = self::language_rows(); $catalog = PandaTranslate_Features::catalog(); $stats = $this->repository->language_stats();
         $wp_source = class_exists( 'PandaTranslate_Source_Language' ) ? PandaTranslate_Source_Language::wordpress_code( $rows ) : $rows[0]['code'];
         if ( class_exists( 'PandaTranslate_Source_Language' ) && PandaTranslate_Source_Language::mismatch( $rows ) ) echo '<div class="notice notice-warning inline"><p>' . esc_html__( 'The stored translation source differs from the WordPress website language. Changing it affects language assignments and URLs. Existing translations are retained and are not reversed automatically.', 'pandatranslate' ) . '</p><label><input type="checkbox" name="' . esc_attr( self::OPTION ) . '[adopt_wordpress_source]" value="1"> ' . esc_html__( 'Confirm adoption of the WordPress website language as the translation source.', 'pandatranslate' ) . '</label></div>';
 
-		echo '<div class="pandatranslate-languages-scroll"><table class="pandatranslate-languages"><colgroup><col style="width:64px"><col style="width:56px"><col style="width:98px"><col><col><col style="width:164px"><col style="width:132px"><col style="width:92px"><col style="width:168px"><col style="width:70px"><col style="width:56px"></colgroup><thead><tr>';
-		foreach ( array( '', __( 'Flag', 'pandatranslate' ), __( 'Schema', 'pandatranslate' ), __( 'Language', 'pandatranslate' ), '', __( 'Translation status', 'pandatranslate' ), __( 'Address style', 'pandatranslate' ), __( 'URL code', 'pandatranslate' ), __( 'Flag actions', 'pandatranslate' ), __( 'Active', 'pandatranslate' ), '' ) as $heading_index => $heading ) echo '<th scope="col">' . ( '' === $heading ? '<span class="screen-reader-text">' . esc_html( 0 === $heading_index ? __( 'Default language', 'pandatranslate' ) : ( 4 === $heading_index ? __( 'Language name in website language', 'pandatranslate' ) : __( 'Delete', 'pandatranslate' ) ) ) . '</span>' : esc_html( $heading ) ) . '</th>';
-		echo '</tr></thead><tbody data-language-rows data-language-limit="' . ( class_exists( 'PandaTranslate_Edition' ) && ! PandaTranslate_Edition::multilingual() ? '2' : '0' ) . '">';
+		echo '<div class="pandatranslate-languages-scroll"><table class="pandatranslate-languages"><colgroup><col style="width:42px"><col style="width:60px"><col style="width:96px"><col><col style="width:150px"><col class="pandatranslate-formality-column"><col style="width:84px"><col style="width:98px"><col style="width:62px"><col style="width:58px"></colgroup><thead><tr>';
+		foreach ( array( '', __( 'Flag', 'pandatranslate' ), __( 'Schema', 'pandatranslate' ), __( 'Language', 'pandatranslate' ), __( 'Translation status', 'pandatranslate' ), __( 'Address style', 'pandatranslate' ), __( 'URL code', 'pandatranslate' ), __( 'Flag actions', 'pandatranslate' ), __( 'Active', 'pandatranslate' ), '' ) as $heading_index => $heading ) echo '<th scope="col">' . ( '' === $heading ? '<span class="screen-reader-text">' . esc_html( 0 === $heading_index ? __( 'Default language', 'pandatranslate' ) : __( 'Delete', 'pandatranslate' ) ) . '</span>' : esc_html( $heading ) ) . '</th>';
+		echo '</tr></thead><tbody data-language-rows data-language-limit="' . ( $limited ? '2' : '0' ) . '">';
 		foreach ( $rows as $index => $row ) $this->render_language_row( $index, $row, $catalog, 0 === $index, $stats[ $row['code'] ] ?? array() );
 		echo '</tbody></table></div><template data-language-row-template>';
 		$this->render_language_row( '__INDEX__', array( 'code' => '__CODE__', 'locale' => '__LOCALE__', 'slug' => '__CODE__', 'active' => 1, 'formality' => 'standard', 'template' => true ), $catalog, false );
@@ -489,12 +641,14 @@ final class PandaTranslate_Plugin {
 		if ( $source ) echo '<span class="pandatranslate-default-dot" role="img" aria-label="' . esc_attr__( 'Default language', 'pandatranslate' ) . '"></span>';
 		else echo '<button type="button" class="pandatranslate-drag-handle" data-language-drag aria-label="' . esc_attr__( 'Reorder language', 'pandatranslate' ) . '"><span class="dashicons dashicons-menu" aria-hidden="true"></span></button>';
 		echo '</td><td><span class="pandatranslate-row-flag" data-flag-preview>' . ( $flag_image ? '<img src="' . esc_url( $flag_image ) . '" alt="">' : esc_html( $flag ) ) . '</span><input type="hidden" name="' . esc_attr( $base ) . '[code]" value="' . esc_attr( $code ) . '"><input type="hidden" name="' . esc_attr( $base ) . '[flag_id]" value="' . esc_attr( $row['flag_id'] ?? 0 ) . '" data-flag-id></td>';
-		echo '<td><input readonly data-language-locale aria-label="' . esc_attr__( 'Schema', 'pandatranslate' ) . '" value="' . esc_attr( $row['locale'] ) . '"></td><td data-language-native lang="' . esc_attr( $code ) . '">' . esc_html( $native ) . '</td><td data-language-local>' . esc_html( $local ) . '</td><td class="pandatranslate-progress-cell">';
+		echo '<td><input readonly data-language-locale aria-label="' . esc_attr__( 'Schema', 'pandatranslate' ) . '" value="' . esc_attr( $row['locale'] ) . '"></td><td><span data-language-native lang="' . esc_attr( $code ) . '">' . esc_html( $native ) . '</span><span data-language-local>' . esc_html( $local ) . '</span></td><td class="pandatranslate-progress-cell">';
 		$this->render_language_progress_cell( $stat, $source ); echo '</td>';
 		echo '<td><select name="' . esc_attr( $base ) . '[formality]" aria-label="' . esc_attr__( 'Address style', 'pandatranslate' ) . '">';
 		foreach ( array( 'standard' => __( 'Standard', 'pandatranslate' ), 'formal' => __( 'Polite', 'pandatranslate' ), 'informal' => __( 'Informal', 'pandatranslate' ) ) as $value => $label ) echo '<option value="' . esc_attr( $value ) . '" ' . selected( $row['formality'], $value, false ) . '>' . esc_html( $label ) . '</option>';
-		echo '</select></td><td><input name="' . esc_attr( $base ) . '[slug]" aria-label="' . esc_attr__( 'URL code', 'pandatranslate' ) . '" value="' . esc_attr( $row['slug'] ) . '"></td><td class="pandatranslate-flag-actions"><button type="button" class="button-link" data-contactpanda-action="image" data-contactpanda-action-mode="labelled" data-flag-image data-default-flag="' . esc_attr( $flag ) . '">' . esc_html__( 'Change flag', 'pandatranslate' ) . '</button><button type="button" class="button-link" data-contactpanda-action="reset" data-contactpanda-action-mode="labelled" data-flag-reset>' . esc_html__( 'Reset flag', 'pandatranslate' ) . '</button></td>';
-		echo '<td><label class="pandatranslate-switch"><input type="checkbox" name="' . esc_attr( $base ) . '[active]" aria-label="' . esc_attr__( 'Active', 'pandatranslate' ) . '" value="1" ' . checked( $row['active'], 1, false ) . ( $source ? ' disabled' : '' ) . '><span></span></label>' . ( $source ? '<input type="hidden" name="' . esc_attr( $base ) . '[active]" value="1">' : '' ) . '</td><td>';
+		echo '</select></td><td><input name="' . esc_attr( $base ) . '[slug]" aria-label="' . esc_attr__( 'URL code', 'pandatranslate' ) . '" value="' . esc_attr( $row['slug'] ) . '"></td><td class="pandatranslate-flag-actions"><div>';
+		echo '<button type="button" class="contactpanda-list-action" data-contactpanda-action="image" data-contactpanda-action-mode="icon" data-flag-image data-default-flag="' . esc_attr( $flag ) . '" title="' . esc_attr__( 'Change flag', 'pandatranslate' ) . '" aria-label="' . esc_attr__( 'Change flag', 'pandatranslate' ) . '"></button>';
+		echo '<button type="button" class="contactpanda-list-action" data-contactpanda-action="reset" data-contactpanda-action-mode="icon" data-flag-reset title="' . esc_attr__( 'Reset flag', 'pandatranslate' ) . '" aria-label="' . esc_attr__( 'Reset flag', 'pandatranslate' ) . '"></button></div></td>';
+		echo '<td class="pandatranslate-language-active"><input type="checkbox" name="' . esc_attr( $base ) . '[active]" aria-label="' . esc_attr__( 'Active', 'pandatranslate' ) . '" value="1" ' . checked( $row['active'], 1, false ) . ( $source ? ' disabled' : '' ) . '>' . ( $source ? '<input type="hidden" name="' . esc_attr( $base ) . '[active]" value="1">' : '' ) . '</td><td>';
 		if ( ! $source ) echo '<button type="button" class="button button-small" data-contactpanda-action="delete" data-contactpanda-action-mode="icon" data-remove-language aria-label="' . esc_attr__( 'Remove language', 'pandatranslate' ) . '"><span class="dashicons dashicons-trash" aria-hidden="true"></span></button>';
 		echo '</td></tr>';
 	}
@@ -504,7 +658,8 @@ final class PandaTranslate_Plugin {
 		if ( ! $total ) { echo '<div class="pandatranslate-compact-progress"><strong>0%</strong><div class="pandatranslate-stacked-progress" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" aria-label="' . esc_attr__( 'Not translated', 'pandatranslate' ) . '"><span class="is-untranslated" style="width:100%"></span></div></div>'; return; }
 		$finished = max( 0, min( $total, $total - (int) ( $stat['untranslated'] ?? 0 ) ) );
 		$percent = round( $finished / $total * 100 );
-		$description = sprintf( __( '%1$d of %2$d units translated', 'pandatranslate' ), $finished, $total );
+		$description = sprintf( /* translators: %1$d: translated units, %2$d: total units. */
+		__( '%1$d of %2$d units translated', 'pandatranslate' ), $finished, $total );
 		echo '<div class="pandatranslate-compact-progress" title="' . esc_attr( $description ) . '"><strong>' . esc_html( $percent ) . '%</strong><div class="pandatranslate-stacked-progress" role="progressbar" aria-label="' . esc_attr( $description ) . '" aria-valuenow="' . esc_attr( $percent ) . '" aria-valuemin="0" aria-valuemax="100">';
 		if ( $finished ) echo '<span class="is-translated" style="width:' . esc_attr( $finished / $total * 100 ) . '%"></span>';
 		if ( $finished < $total ) echo '<span class="is-untranslated" style="width:' . esc_attr( ( $total - $finished ) / $total * 100 ) . '%"></span>';
@@ -523,6 +678,7 @@ final class PandaTranslate_Plugin {
 		if ( 'menu_switcher' === $prefix ) echo '<p>' . esc_html__( 'Existing navigation menus use the theme menu styling. These design settings apply to the standalone language menu and builder elements.', 'pandatranslate' ) . '</p><label class="contactpanda-color-field" data-colors="' . esc_attr( implode( ',', PandaTranslate_Theme_Colors::palette() ) ) . '"><span>' . esc_html__( 'Menu container background', 'pandatranslate' ) . '</span><input type="color" class="pandatranslate-color" name="' . esc_attr( self::OPTION . '[menu_switcher_container_background]' ) . '" value="#ffffff" data-alpha-enabled="true" data-contactpanda-color-value="' . esc_attr( $s['menu_switcher_container_background'] ) . '"></label>';
 		if ( 'switcher' === $prefix ) {
 			$samples = array(); foreach ( self::language_rows() as $sample ) if ( ! empty( $sample['active'] ) ) $samples[] = array( 'code' => $sample['code'], 'native' => PandaTranslate_Features::language_name( $sample['code'], true ), 'local' => PandaTranslate_Features::language_name( $sample['code'], false ), 'flag' => PandaTranslate_Features::flag( $sample['code'] ), 'image' => empty( $sample['flag_id'] ) ? '' : wp_get_attachment_image_url( $sample['flag_id'], 'thumbnail' ) );
+			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- switcher_markup escapes every dynamic URL, attribute and label before returning the complete control.
 			echo '<div class="pandatranslate-preview" data-switcher-preview data-preview-languages="' . esc_attr( wp_json_encode( $samples ) ) . '">' . $this->switcher_markup( 'floating', array( 'preview' => true ) ) . '</div>';
 		}
 		echo '<label><span>' . esc_html__( 'Type', 'pandatranslate' ) . '</span><select name="' . esc_attr( self::OPTION ) . '[switcher_type]"><option value="dropdown" ' . selected( $s['switcher_type'], 'dropdown', false ) . '>' . esc_html__( 'Dropdown', 'pandatranslate' ) . '</option><option value="inline" ' . selected( $s['switcher_type'], 'inline', false ) . '>' . esc_html__( 'Side by side', 'pandatranslate' ) . '</option></select></label>';
@@ -539,31 +695,91 @@ final class PandaTranslate_Plugin {
 		foreach ( array( 'switcher_text' => __( 'Text color', 'pandatranslate' ), 'switcher_background' => __( 'Background color', 'pandatranslate' ), 'switcher_text_hover' => __( 'Hover text', 'pandatranslate' ), 'switcher_background_hover' => __( 'Hover background', 'pandatranslate' ), 'switcher_border_color' => __( 'Border color', 'pandatranslate' ), 'switcher_border_color_hover' => __( 'Border color (hover)', 'pandatranslate' ) ) as $key => $label ) echo '<label class="contactpanda-color-field" data-colors="' . esc_attr( implode( ',', PandaTranslate_Theme_Colors::palette() ) ) . '"><span>' . esc_html( $label ) . '</span><input type="color" class="pandatranslate-color" name="' . esc_attr( self::OPTION . '[' . $key . ']' ) . '" value="' . esc_attr( $s[ $key ] ) . '" data-alpha-enabled="true" data-contactpanda-color-value="' . esc_attr( $s[ $key ] ) . '"></label>';
 		echo '</div>';
 		echo '<label class="pandatranslate-check"><input type="checkbox" name="' . esc_attr( self::OPTION ) . '[switcher_animations]" value="1" ' . checked( $s['switcher_animations'], 1, false ) . '><span>' . esc_html__( 'Enable animations', 'pandatranslate' ) . '</span></label>';
-		echo '</div>'; echo str_replace( '[switcher_', '[' . $prefix . '_', ob_get_clean() );
+		echo '</div>';
+		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Captured settings markup is escaped at each field; only a fixed internal field prefix is replaced.
+		echo str_replace( '[switcher_', '[' . $prefix . '_', ob_get_clean() );
 	}
 
 	private function render_translation_progress() {
-		echo '<div data-translation-overview>';
+		echo '<div id="pandatranslate-translation-progress" data-translation-overview>';
 		$stats = $this->repository->language_stats();
 		$categories = array( 'migrated' => __( 'Migrated', 'pandatranslate' ), 'automatic' => __( 'Automatic', 'pandatranslate' ), 'manual' => __( 'Manual', 'pandatranslate' ), 'untranslated' => __( 'Not translated', 'pandatranslate' ) );
 		echo '<h3>' . esc_html__( 'Progress by language', 'pandatranslate' ) . '</h3>';
-		foreach ( array_slice( self::language_rows(), 1 ) as $language ) {
-			if ( empty( $language['active'] ) ) continue;
+		$targets = array_filter( array_slice( self::language_rows(), 1 ), function ( $language ) { return ! empty( $language['active'] ); } );
+		$providers = PandaTranslate_Providers::choices();
+		if ( ! $targets ) {
+			echo '<p>' . esc_html__( 'Select an active target language.', 'pandatranslate' ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=pandatranslate' ) ) . '">' . esc_html__( 'Language settings', 'pandatranslate' ) . '</a></p>';
+		}
+		if ( ! $providers ) {
+			echo '<p>' . esc_html__( 'No translation API configured', 'pandatranslate' ) . '. <a href="' . esc_url( admin_url( 'admin.php?page=pandatranslate-settings&tab=google' ) ) . '">' . esc_html__( 'Translation APIs', 'pandatranslate' ) . '</a></p>';
+		}
+		foreach ( $targets as $language ) {
 			$stat = $stats[ $language['code'] ] ?? array( 'total' => 0, 'migrated' => 0, 'automatic' => 0, 'manual' => 0, 'untranslated' => 0 );
 			$total = $stat['total']; $finished = $total - $stat['untranslated'];
-			echo '<article class="pandatranslate-language-progress"><div><strong>' . esc_html( PandaTranslate_Features::flag( $language['code'] ) . ' ' . ( PandaTranslate_Features::catalog()[ $language['code'] ]['name'] ?? strtoupper( $language['code'] ) ) ) . '</strong><span>' . esc_html( sprintf( __( '%1$d of %2$d units translated', 'pandatranslate' ), $finished, $total ) ) . '</span><b>' . esc_html( $total ? round( $finished / $total * 100 ) : 0 ) . '%</b></div><div class="pandatranslate-stacked-progress" role="img" aria-label="' . esc_attr( implode( ', ', array_map( function ( $key ) use ( $stat, $categories ) { return $categories[ $key ] . ': ' . $stat[ $key ]; }, array_keys( $categories ) ) ) ) . '">';
-			foreach ( $categories as $key => $label ) if ( $total && $stat[ $key ] ) echo '<span class="is-' . esc_attr( $key ) . '" style="width:' . esc_attr( $stat[ $key ] / $total * 100 ) . '%"></span>';
-			echo '</div><ul class="pandatranslate-progress-legend">';
-			foreach ( $categories as $key => $label ) echo '<li><span class="is-' . esc_attr( $key ) . '" aria-hidden="true"></span>' . esc_html( $label . ': ' . number_format_i18n( $stat[ $key ] ) . ' (' . ( $total ? number_format_i18n( $stat[ $key ] / $total * 100, 1 ) : '0' ) . '%)' ) . '</li>';
-			echo '</ul><ul class="pandatranslate-progress-legend">';
-			foreach ( $categories as $key => $label ) echo '<li>' . esc_html( $label . ': ' . sprintf( __( '%s source characters', 'pandatranslate' ), number_format_i18n( $stat['characters'][ $key ] ?? 0 ) ) ) . '</li>';
-			echo '</ul><div class="pandatranslate-language-actions">';
-			foreach ( array( 'missing' => __( 'Automatically translate untranslated content', 'pandatranslate' ), 'all' => __( 'Automatically translate everything again', 'pandatranslate' ) ) as $mode => $label ) { $characters = 'missing' === $mode ? ( $stat['characters']['untranslated'] ?? 0 ) : array_sum( $stat['characters'] ?? array() ); echo '<button type="button" class="contactpanda-large-action pandatranslate-action" data-contactpanda-action-mode="labelled" data-contactpanda-action="start" data-language-translate="' . esc_attr( $language['code'] ) . '" data-mode="' . esc_attr( $mode ) . '" data-nonce="' . esc_attr( wp_create_nonce( 'pandatranslate_language_batch' ) ) . '" data-confirm="' . esc_attr( 'all' === $mode ? __( 'Replace all translations, including migrated and manual texts?', 'pandatranslate' ) : __( 'Translate untranslated content with the selected API?', 'pandatranslate' ) ) . '"' . ( ! PandaTranslate_Providers::choices() ? ' disabled' : '' ) . '>' . esc_html( $label ) . ' · ' . esc_html( sprintf( __( '%s source characters', 'pandatranslate' ), number_format_i18n( $characters ) ) ) . '</button>'; }
-			echo '<button type="button" class="contactpanda-large-action" data-contactpanda-action="refresh" data-contactpanda-action-mode="labelled" data-language-translate="' . esc_attr( $language['code'] ) . '" data-mode="failed" data-nonce="' . esc_attr( wp_create_nonce( 'pandatranslate_language_batch' ) ) . '" data-confirm="' . esc_attr__( 'Retry failed translations? Existing translations will be replaced.', 'pandatranslate' ) . '"' . ( ! PandaTranslate_Providers::choices() ? ' disabled' : '' ) . '>' . esc_html__( 'Retry failed translations', 'pandatranslate' ) . '</button>';
-			echo '<progress hidden aria-label="' . esc_attr__( 'Translation progress', 'pandatranslate' ) . '"></progress><p data-language-run-status role="status" aria-live="polite"></p></div></article>';
+			$published = $stat['published'] ?? 0;
+			$code = $language['code'];
+			$native = PandaTranslate_Features::language_name( $code );
+			$local = PandaTranslate_Features::language_name( $code, false, get_user_locale() );
+			$language_lang = str_replace( '_', '-', $language['locale'] );
+			echo '<article class="pandatranslate-language-progress"><div class="pandatranslate-language-progress-header"><strong><span aria-hidden="true">' . esc_html( PandaTranslate_Features::flag( $code ) ) . '</span> <span lang="' . esc_attr( $language_lang ) . '">' . esc_html( $native ) . '</span>' . ( $local === $native ? '' : ' <span>(' . esc_html( $local ) . ')</span>' ) . '</strong>';
+			$unmeasured = __( 'Not yet measured', 'pandatranslate' );
+			if ( $total ) {
+				echo '<span class="pandatranslate-language-progress-count"><span>' . esc_html( sprintf( /* translators: %1$d: translated units, %2$d: total units. */
+					__( '%1$d of %2$d units translated', 'pandatranslate' ), $finished, $total ) ) . '</span><b>' . esc_html( round( $finished / $total * 100 ) ) . '%</b></span>';
+			} else {
+				echo '<span>' . esc_html( $unmeasured ) . '</span>';
+			}
+			echo '</div><div class="pandatranslate-stacked-progress" aria-hidden="true">';
+			$legend = array();
+			foreach ( $categories as $key => $name ) {
+				$legend[ $key ] = $name;
+				if ( ! $total ) continue;
+				$percentage = $stat[ $key ] / $total * 100;
+				if ( $stat[ $key ] ) echo '<span class="is-' . esc_attr( $key ) . '" style="width:' . esc_attr( $percentage ) . '%"></span>';
+				$legend[ $key ] .= ': ' . number_format_i18n( $stat[ $key ] ) . ' (' . number_format_i18n( $percentage, 1 ) . '%)';
+			}
+			echo '</div><div class="pandatranslate-progress-meta"><ul class="pandatranslate-progress-legend">';
+			foreach ( $legend as $key => $label ) echo '<li><span class="is-' . esc_attr( $key ) . '" aria-hidden="true"></span>' . esc_html( $label ) . '</li>';
+			echo '<li>(' . esc_html( sprintf(
+				/* translators: %1$s: count of published translations, %2$s: count of unpublished translations. */
+				__( 'Published: %1$s · Unpublished: %2$s', 'pandatranslate' ),
+				number_format_i18n( $published ),
+				number_format_i18n( $finished - $published )
+			) ) . ')</li></ul>';
+			echo '<div class="pandatranslate-language-actions">';
+			$actions = array(
+				'missing' => array(
+					'label' => __( 'Translate missing content', 'pandatranslate' ),
+					'characters' => $total ? ( $stat['characters']['untranslated'] ?? 0 ) : null,
+					'confirm' => __( 'Translate untranslated content with the selected API?', 'pandatranslate' ),
+					'available' => true,
+				),
+				'all' => array(
+					'label' => __( 'Retranslate all', 'pandatranslate' ),
+					'characters' => $total ? array_sum( $stat['characters'] ?? array() ) : null,
+					'confirm' => __( 'Replace all translations, including migrated and manual texts?', 'pandatranslate' ),
+					'available' => $total > 0,
+				),
+				'failed' => array(
+					'label' => __( 'Retry failures', 'pandatranslate' ),
+					'characters' => $stat['failed_characters'] ?? 0,
+					'confirm' => __( 'Retry failed translations? Existing translations will be replaced.', 'pandatranslate' ),
+					'available' => ! empty( $stat['failed'] ),
+				),
+			);
+			$nonce = wp_create_nonce( 'pandatranslate_language_batch' );
+			foreach ( $actions as $mode => $action ) {
+				$characters = $action['characters'];
+				$scope = null === $characters ? $unmeasured : sprintf(
+					/* translators: %s: formatted count of source characters. */
+					_n( '%s character', '%s characters', $characters, 'pandatranslate' ),
+					number_format_i18n( $characters )
+				);
+				echo '<button type="button" class="contactpanda-large-action pandatranslate-action" data-contactpanda-action-mode="labelled" data-contactpanda-action="' . esc_attr( 'failed' === $mode ? 'refresh' : 'start' ) . '" data-language-translate="' . esc_attr( $code ) . '" data-mode="' . esc_attr( $mode ) . '" data-nonce="' . esc_attr( $nonce ) . '" data-confirm="' . esc_attr( $action['confirm'] ) . '"' . disabled( ! $providers || ! $action['available'], true, false ) . '><span class="pandatranslate-language-action-label">' . esc_html( $action['label'] . ' (' . $scope . ')' ) . '</span></button>';
+			}
+			echo '<p data-language-run-status role="status" aria-live="polite"></p></div></div></article>';
 		}
 
-		echo '<p><small>' . esc_html__( 'Counts cover recorded translation units. Source characters are an estimate; API billing may differ.', 'pandatranslate' ) . '</small></p>';
 		echo '</div>';
 	}
 
@@ -579,6 +795,19 @@ final class PandaTranslate_Plugin {
 		if ( ! PandaTranslate_Translation_Jobs::cancel( $id ) ) wp_send_json_error( array( 'message' => __( 'Cancellation could not be confirmed.', 'pandatranslate' ) ), 409 );
 		if ( class_exists( 'PandaTranslate_Site_Progress' ) ) PandaTranslate_Site_Progress::cancel( $id );
 		wp_send_json_success( array( 'cancelled' => true ) );
+	}
+
+	public function start_language_job() {
+		if ( ! current_user_can( 'manage_options' ) ) wp_send_json_error( array( 'message' => __( 'Access denied.', 'pandatranslate' ) ), 403 );
+		check_ajax_referer( 'pandatranslate_language_batch', 'nonce' );
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Decode JSON before checking the array shape and sanitizing each language code below.
+		$raw_languages = wp_unslash( $_POST['languages'] ?? '[]' );
+		$languages = is_string( $raw_languages ) ? json_decode( $raw_languages, true ) : null;
+		if ( ! is_array( $languages ) || count( $languages ) > 100 || array_filter( $languages, function ( $value ) { return ! is_string( $value ); } ) ) wp_send_json_error( array( 'message' => __( 'Invalid target language.', 'pandatranslate' ) ), 400 );
+		$job = PandaTranslate_Site_Progress::start_languages( array_map( 'sanitize_key', $languages ), sanitize_key( wp_unslash( $_POST['api'] ?? '' ) ), sanitize_key( wp_unslash( $_POST['mode'] ?? '' ) ), sanitize_key( wp_unslash( $_POST['run_id'] ?? '' ) ) );
+		if ( is_wp_error( $job ) ) wp_send_json_error( array( 'message' => $job->get_error_message() ), 409 );
+		ob_start(); PandaTranslate_Site_Progress::render(); $html = ob_get_clean();
+		wp_send_json_success( array( 'id' => $job['id'], 'html' => $html, 'running' => PandaTranslate_Site_Progress::running( $job ) ) );
 	}
 
 	public function language_translation_batch() {
@@ -603,21 +832,67 @@ final class PandaTranslate_Plugin {
 
 	public function start_buffer() {
 		if ( is_admin() || wp_doing_ajax() || is_feed() || is_robots() || is_trackback() ) return;
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound,WordPress.Security.NonceVerification.Recommended -- Authenticated internal loopback uses a cryptographic one-time transient token; validate and consume it before collecting. A visitor selector alone cannot authorize writes. DONOTCACHEPAGE is the intentional WordPress/cache-plugin interoperability constant, not a new plugin-global name.
 		if ( isset( $_GET['pandatranslate_scan'] ) ) { $token = sanitize_text_field( wp_unslash( $_GET['pandatranslate_scan'] ) ); $job = get_transient( 'pandatranslate_scan_' . $token ); if ( $job && ( ! is_array( $job ) || ( $job['language'] ?? '' ) === $this->target_language() ) ) { $this->scan_mode = true; $this->scan_job = is_array( $job ) ? $job : array(); PandaTranslate_Translation_Jobs::set_run( $this->scan_job['run_id'] ?? '' ); delete_transient( 'pandatranslate_scan_' . $token ); if ( ! defined( 'DONOTCACHEPAGE' ) ) define( 'DONOTCACHEPAGE', true ); nocache_headers(); header( 'X-PandaTranslate-Scan: 1' ); } }
 		ob_start( array( $this, 'transform_page' ) );
 	}
 
 	public function transform_page( $html ) {
+		$started = microtime( true );
+		try { return $this->render_page( $html ); }
+		finally {
+			// Standard, content-free timing metric separates our HTML work from
+			// WordPress/theme generation when investigating slow translated pages.
+			if ( ! headers_sent() ) { header( 'Server-Timing: pandatranslate;dur=' . round( ( microtime( true ) - $started ) * 1000, 2 ), false ); header( 'Server-Timing: ' . PandaTranslate_Strings::timing_header(), false ); }
+		}
+	}
+	private function render_page( $html ) {
 		$language = $this->target_language();
-		if ( ! apply_filters( 'pandatranslate_capture_allowed', true ) ) return class_exists( 'PandaTranslate_Frontend' ) ? PandaTranslate_Frontend::transform( $html, $language ) : $html;
+		if ( ! apply_filters( 'pandatranslate_capture_allowed', true ) ) {
+			// Only already-published public header/footer text is displayed; never collect a transaction page.
+			if ( class_exists( 'PandaTranslate_Frontend' ) ) return PandaTranslate_Frontend::transform( PandaTranslate_Frontend::public_chrome( $html, $language ), $language );
+			return $html;
+		}
 		$editing  = $this->is_editing();
 		if ( ! $editing && ! $this->scan_mode && '' === $language ) return class_exists( 'PandaTranslate_Frontend' ) ? PandaTranslate_Frontend::transform( $html, '' ) : $html;
-		$request_path = is_singular() ? wp_parse_url( get_permalink( get_queried_object_id() ), PHP_URL_PATH ) : wp_parse_url( home_url( '/' . PandaTranslate_Routing::original_path( wp_unslash( $_SERVER['REQUEST_URI'] ?? '/' ) ) ), PHP_URL_PATH );
+		$request_path = is_singular() ? wp_parse_url( get_permalink( get_queried_object_id() ), PHP_URL_PATH ) : wp_parse_url( home_url( '/' . PandaTranslate_Routing::original_path( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '/' ) ) ) ), PHP_URL_PATH );
 		$context = (string) get_queried_object_id() . '|' . (string) $request_path;
 		$memory = new PandaTranslate_Translation_Memory( $html, $language, $this->repository );
-		$result = $this->extractor->transform( $html, function ( $unit ) use ( $language, $editing, $memory ) {
+		$public_rows = null;
+		$public_keys = array();
+		if ( $language && ! $editing && ! $this->scan_mode && method_exists( $this->repository, 'find_many' ) ) {
+			$toolbar_keys = array();
+			$this->extractor->transform( $html, function ( $unit ) use ( &$public_keys, &$toolbar_keys ) {
+				$public_keys[$unit['key']] = true;
+				if ( isset( $unit['toolbar_key'] ) ) $toolbar_keys[$unit['toolbar_key']] = true;
+				return null;
+			}, $context, true );
+			$public_rows = $this->repository->find_many( array_keys( $public_keys + $toolbar_keys ), $language );
+		}
+		$result = $this->extractor->transform( $html, function ( $unit, $node = null ) use ( $language, $editing, $memory, $public_rows, $public_keys ) {
 			if ( ( $editing || $this->scan_mode ) && method_exists( $this->repository, 'record_context' ) ) $this->repository->record_context( $unit['key'], get_queried_object_id() );
-			$row = $language ? $this->repository->find( $unit['key'], $language, $unit['source_hash'] ) : null;
+			$row = null !== $public_rows ? ( $public_rows[$unit['key']] ?? null ) : ( $language ? $this->repository->find( $unit['key'], $language, $unit['source_hash'] ) : null );
+			if ( null !== $public_rows && $row && $row['source_hash'] !== $unit['source_hash'] ) $row = null;
+			if ( $language && ( ! $row || ( 'untranslated' === $row['status'] && '' === $row['translated_html'] ) ) && isset( $unit['toolbar_key'] ) && ! isset( $public_keys[$unit['toolbar_key']] ) ) {
+				$legacy = null !== $public_rows ? ( $public_rows[$unit['toolbar_key']] ?? null ) : $this->repository->find( $unit['toolbar_key'], $language, $unit['source_hash'] );
+				if ( $legacy && $legacy['source_hash'] === $unit['source_hash'] ) {
+					if ( $editing || $this->scan_mode ) {
+						if ( ! $row ) $this->repository->save( $unit, $language, $legacy['translated_html'], $legacy['status'], $legacy['provider'] ?? '', true );
+						elseif ( 'untranslated' !== $legacy['status'] ) $this->repository->save_automatic_revision( $row, $legacy['translated_html'], $legacy['status'], $legacy['provider'] ?? '' );
+						$row = $this->repository->find( $unit['key'], $language, $unit['source_hash'] );
+					} elseif ( 'published' === $legacy['status'] ) $row = $legacy;
+				}
+			}
+			if ( ! $editing && ! $this->scan_mode && $language ) {
+				$unchanged = $row && 'published' === $row['status'] && 'manual' !== ( $row['provider'] ?? '' ) && PandaTranslate_Translation_Memory::unchanged( $unit['source_html'], $row['translated_html'] );
+				$structured = PandaTranslate_Frontend::structured_builder_heading( $node, $language, ! $row || $unchanged );
+				if ( null !== $structured ) return $structured;
+				if ( $row && 'automatic' === $row['status'] ) {
+					$published = $memory->lookup( $unit['source_html'] );
+					if ( null !== $published ) return $published;
+				}
+				if ( $unchanged ) $row = null;
+			}
 			// A corrected dictionary entry supersedes stale imported copies, never page-specific manual text.
 			if ( $row && 'translatepress-import' === ( $row['provider'] ?? '' ) ) { $corrected = $memory->manual_lookup( $unit['source_html'] ); if ( null !== $corrected ) return $corrected; }
 			$imported = ! $row || ( 'untranslated' === $row['status'] && '' === $row['translated_html'] ) ? $memory->lookup( $unit['source_html'] ) : null;
@@ -653,23 +928,35 @@ final class PandaTranslate_Plugin {
 		wp_enqueue_script( 'pandatranslate-editor', PANDATRANSLATE_URL . 'assets/editor.js', array( 'contactpanda-admin-ui', 'pandatranslate-editor-request' ), PANDATRANSLATE_VERSION, true );
 		wp_enqueue_script( 'pandatranslate-media-editor', PANDATRANSLATE_URL . 'assets/media-editor.js', array( 'pandatranslate-editor', 'contactpanda-admin-ui' ), PANDATRANSLATE_VERSION, true );
 		wp_localize_script( 'pandatranslate-media-editor', 'PandaTranslateMedia', array( 'url' => rest_url( 'pandatranslate/v1/media' ), 'labels' => array( 'title' => __( 'Image translation', 'pandatranslate' ), 'source' => __( 'Original image', 'pandatranslate' ), 'alt' => __( 'Alternative text', 'pandatranslate' ), 'titleText' => __( 'Image title', 'pandatranslate' ), 'caption' => __( 'Caption', 'pandatranslate' ), 'save' => __( 'Save image translation', 'pandatranslate' ), 'remove' => __( 'Remove image mapping', 'pandatranslate' ), 'saved' => __( 'Saved.', 'pandatranslate' ), 'failed' => __( 'The image mapping could not be saved.', 'pandatranslate' ) ) ) );
+		$languages = array();
+		foreach ( self::language_rows() as $row ) {
+			if ( ! PandaTranslate_Edition::allows_language( $row['code'] ) ) continue;
+			$native = PandaTranslate_Features::language_name( $row['code'] );
+			$display = PandaTranslate_Features::language_name( $row['code'], false, get_user_locale() );
+			$languages[ $row['code'] ] = 0 === strcasecmp( $native, $display ) ? $native : $native . ' (' . $display . ')';
+		}
 		wp_localize_script( 'pandatranslate-editor', 'PandaTranslateEditor', array(
 			'dynamicUrl' => rest_url( 'pandatranslate/v1/dynamic' ), 'postId' => get_queried_object_id(), 'captureAllowed' => apply_filters( 'pandatranslate_capture_allowed', true ),
 			'restUrl' => esc_url_raw( rest_url( 'pandatranslate/v1/unit' ) ),
 			'nonceUrl' => esc_url_raw( admin_url( 'admin-ajax.php?action=rest-nonce' ) ),
 			'autoUrl' => esc_url_raw( rest_url( 'pandatranslate/v1/unit/auto' ) ),
+			'publicUrl' => esc_url_raw( self::language_url( $this->target_language() ) ),
 			'canPublish' => current_user_can( 'publish_posts' ) || current_user_can( 'manage_options' ),
 			'apis' => current_user_can( 'edit_posts' ) || current_user_can( 'manage_options' ) ? PandaTranslate_Providers::choices() : array(),
 			'defaultApi' => PandaTranslate_Providers::default_id(),
 			'nonce' => wp_create_nonce( 'wp_rest' ),
 			'language' => $this->target_language() ?: $s['default_target_language'],
+			'languages' => $languages,
 			'statuses' => array( 'untranslated', 'automatic', 'reviewed', 'published' ),
 			'i18n' => array(
+				'discardChanges' => __( 'Discard unsaved translation changes?', 'pandatranslate' ),
 				'requestNetworkError' => __( 'The connection was interrupted. Reload the editor and check the saved translation before retrying.', 'pandatranslate' ),
 				'requestSessionError' => __( 'The login session could not be renewed. Sign in and reload the editor.', 'pandatranslate' ),
 				'requestOriginError' => __( 'The editor and API addresses use different domains. Check the WordPress website addresses.', 'pandatranslate' ),
 				'requestResponseError' => __( 'The website returned an unexpected API response. Check the connection and server logs.', 'pandatranslate' ),
-				'saving' => __( 'Saving…', 'pandatranslate' ), 'saved' => __( 'Saved.', 'pandatranslate' ), 'translating' => __( 'Translating…', 'pandatranslate' ), 'close' => __( 'Close', 'pandatranslate' ), 'statusLabels' => array( 'untranslated' => __( 'Not translated', 'pandatranslate' ), 'automatic' => __( 'Automatically translated', 'pandatranslate' ), 'reviewed' => __( 'Reviewed', 'pandatranslate' ), 'published' => __( 'Published', 'pandatranslate' ) ), 'title' => __( 'PandaTranslate', 'pandatranslate' ), 'source' => __( 'Source', 'pandatranslate' ), 'translation' => __( 'Translation', 'pandatranslate' ), 'save' => __( 'Save draft', 'pandatranslate' ), 'publish' => __( 'Publish', 'pandatranslate' ), 'automatic' => __( 'Translate with %s', 'pandatranslate' ), 'automaticPage' => __( 'Translate entire page with %s', 'pandatranslate' ), 'apiLabel' => __( 'Translation API', 'pandatranslate' ), 'noApi' => __( 'No translation API configured', 'pandatranslate' ), 'select' => __( 'Select visible content to translate it.', 'pandatranslate' ), 'progressTitle' => __( 'Translating current page', 'pandatranslate' ), 'progressDone' => __( 'translated', 'pandatranslate' ), 'progressFailed' => __( 'failed', 'pandatranslate' ), 'cancelLabel' => __( 'Cancel translation', 'pandatranslate' ), 'cancelled' => __( 'Translation cancelled. Saved translations are retained.', 'pandatranslate' ), 'cancelling' => __( 'Stopping after the current request…', 'pandatranslate' ), 'repeatedErrors' => __( 'Stopped after repeated errors.', 'pandatranslate' ) ),
+				'saving' => __( 'Saving…', 'pandatranslate' ), 'saved' => __( 'Saved.', 'pandatranslate' ), 'translating' => __( 'Translating…', 'pandatranslate' ), 'close' => __( 'Close', 'pandatranslate' ), 'status' => __( 'Status', 'pandatranslate' ), 'statusLabels' => array( 'untranslated' => __( 'Not translated', 'pandatranslate' ), 'automatic' => __( 'Automatically translated', 'pandatranslate' ), 'reviewed' => __( 'Reviewed', 'pandatranslate' ), 'published' => __( 'Published', 'pandatranslate' ) ), 'title' => 'Panda Translate', 'previewNotice' => __( 'This preview includes drafts. Only published translations appear on the public page.', 'pandatranslate' ), 'publicPage' => __( 'View public page', 'pandatranslate' ), 'source' => __( 'Source', 'pandatranslate' ), 'translation' => __( 'Translation', 'pandatranslate' ), 'save' => __( 'Save draft', 'pandatranslate' ), 'publish' => __( 'Publish', 'pandatranslate' ), 'automatic' => /* translators: %s: selected translation provider label. */
+		__( 'Translate with %s', 'pandatranslate' ), 'automaticPage' => /* translators: %s: selected translation provider label. */
+		__( 'Translate entire page with %s', 'pandatranslate' ), 'apiLabel' => __( 'Translation API', 'pandatranslate' ), 'noApi' => __( 'No translation API configured', 'pandatranslate' ), 'select' => __( 'Select visible content to translate it.', 'pandatranslate' ), 'progressTitle' => __( 'Translating current page', 'pandatranslate' ), 'progressDone' => __( 'translated', 'pandatranslate' ), 'progressFailed' => __( 'failed', 'pandatranslate' ), 'cancelLabel' => __( 'Cancel translation', 'pandatranslate' ), 'cancelled' => __( 'Translation cancelled. Saved translations are retained.', 'pandatranslate' ), 'cancelling' => __( 'Stopping after the current request…', 'pandatranslate' ), 'repeatedErrors' => __( 'Stopped after repeated errors.', 'pandatranslate' ) ),
 		) );
 	}
 
@@ -691,7 +978,33 @@ final class PandaTranslate_Plugin {
 		$key = sanitize_text_field( $request['key'] ); $language = sanitize_key( $request['language'] );
 		$row = $this->repository->find( $key, $language );
 		if ( $row ) $row['revision'] = PandaTranslate_Repository::revision( $row );
+		if ( ! empty( $request['editor_view'] ) && PandaTranslate_Edition::allows_language( $language ) ) {
+			$reference = $row ?: $this->editor_reference( $request );
+			if ( $reference ) {
+				$row = $row ?: array( 'status' => 'untranslated', 'translated_html' => '', 'source_html' => $reference['source_html'], 'source_hash' => $reference['source_hash'] );
+				$override = PandaTranslate_Menu_Labels::editor_override( $reference, isset( $row['revision'] ) ? $row : null, $language );
+				if ( $override ) {
+					unset( $override['previous'] );
+					$row = array_replace( $row, $override );
+				}
+				$row['editor'] = PandaTranslate_Inline_Protector::editor_view( $reference['source_html'], $row['translated_html'] );
+			}
+		}
 		return rest_ensure_response( $row ?: array( 'status' => 'untranslated', 'translated_html' => '' ) );
+	}
+
+	private function editor_reference( WP_REST_Request $request ) {
+		$language = sanitize_key( $request['reference_language'] ?? '' );
+		if ( ! PandaTranslate_Edition::allows_language( $language ) ) return null;
+		return $this->repository->find( sanitize_text_field( $request['key'] ), $language, sanitize_text_field( $request['source_hash'] ?? '' ) );
+	}
+
+	private function create_editor_row( array $source, $language ) {
+		$unit = array( 'key' => $source['unit_key'], 'source_hash' => $source['source_hash'], 'source_html' => $source['source_html'], 'source_kind' => $source['source_kind'], 'source_domain' => $source['source_domain'] );
+		$saved = $this->repository->save( $unit, $language, '', 'untranslated', '', true );
+		if ( is_wp_error( $saved ) ) return $saved;
+		if ( ! $saved ) return new WP_Error( 'pandatranslate_conflict', __( 'The translation changed. Reload before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
+		return $this->repository->find( $unit['key'], $language, $unit['source_hash'] );
 	}
 
 	public function save_unit( WP_REST_Request $request ) {
@@ -702,20 +1015,66 @@ final class PandaTranslate_Plugin {
 		if ( 'published' === $status && ! current_user_can( 'publish_posts' ) && ! current_user_can( 'manage_options' ) ) return new WP_Error( 'pandatranslate_publish_denied', __( 'Publishing permission is required.', 'pandatranslate' ), array( 'status' => 403 ) );
 		if ( ! preg_match( '/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/', $language ) ) return new WP_Error( 'pandatranslate_language', __( 'Invalid target language.', 'pandatranslate' ), array( 'status' => 400 ) );
 		$known = $this->repository->find( $unit['key'], $language );
-		if ( ! $known || ! hash_equals( $known['source_hash'], $unit['source_hash'] ) ) return new WP_Error( 'pandatranslate_source_changed', __( 'The source content changed. Reload the preview before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
-		$unit['source_html'] = $known['source_html'];
-		if ( ! hash_equals( PandaTranslate_Repository::revision( $known ), (string) $request['revision'] ) ) return new WP_Error( 'pandatranslate_conflict', __( 'The translation changed. Reload before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
+		$source = $known ?: $this->editor_reference( $request );
+		if ( ! $source || ! hash_equals( $source['source_hash'], $unit['source_hash'] ) ) return new WP_Error( 'pandatranslate_source_changed', __( 'The source content changed. Reload the preview before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
+		$unit['source_html'] = $source['source_html'];
+		$override = PandaTranslate_Menu_Labels::editor_override( $source, $known, $language );
+		$revision = $override['revision'] ?? ( $known ? PandaTranslate_Repository::revision( $known ) : '' );
+		if ( ! hash_equals( $revision, (string) $request['revision'] ) ) return new WP_Error( 'pandatranslate_conflict', __( 'The translation changed. Reload before saving.', 'pandatranslate' ), array( 'status' => 409 ) );
 		$protected = PandaTranslate_Inline_Protector::protect( $unit['source_html'] );
-		$restored = PandaTranslate_Inline_Protector::restore( (string) $request['translated_text'], $protected['tokens'] );
+		$current = $override['translated_html'] ?? ( $known['translated_html'] ?? '' );
+		$restored = '' !== $current && ! empty( $request['preserve_translation'] ) ? $current : PandaTranslate_Inline_Protector::restore( (string) $request['translated_text'], $protected['tokens'] );
 		if ( is_wp_error( $restored ) ) return $restored;
-		$result = $this->repository->save_revision( $known, $restored, $status );
-		return is_wp_error( $result ) ? $result : rest_ensure_response( array( 'saved' => true, 'translated_html' => $restored, 'status' => $status, 'revision' => PandaTranslate_Repository::revision( $result ) ) );
+		if ( $override && 'published' === $status ) {
+			$published = PandaTranslate_Menu_Labels::publish_override( $source, $language, $override['previous'], $restored );
+			if ( is_wp_error( $published ) ) return $published;
+			if ( $known && 'reviewed' === $known['status'] && 'manual' === $known['provider'] ) {
+				$updated = $this->repository->save_revision( $known, $published, 'published' );
+				$known = is_wp_error( $updated ) ? $this->repository->find( $unit['key'], $language ) : $updated;
+			}
+			return $this->editor_saved_response( $source, $known, $language, $published, 'published' );
+		}
+		if ( ! $known ) {
+			$known = $this->create_editor_row( $source, $language );
+			if ( is_wp_error( $known ) ) return $known;
+		}
+		$result = $override ? $this->repository->save_automatic_revision( $known, $restored, 'reviewed', 'manual' ) : $this->repository->save_revision( $known, $restored, $status );
+		return is_wp_error( $result ) ? $result : $this->editor_saved_response( $source, $result, $language, $restored, $override ? 'reviewed' : $status );
+	}
+
+	private function editor_saved_response( array $source, $row, $language, $html, $status ) {
+		$override = PandaTranslate_Menu_Labels::editor_override( $source, $row, $language );
+		if ( $override && 'reviewed' === $status ) {
+			$html = $override['translated_html'];
+			$status = $override['status'];
+		}
+		return rest_ensure_response( array(
+			'saved' => true,
+			'translated_html' => $html,
+			'status' => $status,
+			'revision' => $override['revision'] ?? ( $row ? PandaTranslate_Repository::revision( $row ) : '' ),
+			'editor' => PandaTranslate_Inline_Protector::editor_view( $source['source_html'], $html ),
+			'menu_override' => (bool) $override,
+			'can_publish' => $override['can_publish'] ?? true,
+		) );
 	}
 
 	public function auto_translate_unit( WP_REST_Request $request ) {
 		if ( ! current_user_can( 'edit_posts' ) && ! current_user_can( 'manage_options' ) ) return new WP_Error( 'pandatranslate_api_denied', __( 'Translation API permission is required.', 'pandatranslate' ), array( 'status' => 403 ) );
 		if ( true !== rest_sanitize_boolean( $request['confirm'] ) ) return new WP_Error( 'pandatranslate_confirmation', __( 'Confirm the paid Google request.', 'pandatranslate' ), array( 'status' => 400 ) );
-		$result = self::auto_translate_known( sanitize_text_field( $request['key'] ), sanitize_key( $request['language'] ), sanitize_key( $request['api'] ?? '' ) );
+		$can_publish = current_user_can( 'publish_posts' ) || current_user_can( 'manage_options' );
+		$key = sanitize_text_field( $request['key'] );
+		$language = sanitize_key( $request['language'] );
+		$row = $this->repository->find( $key, $language );
+		if ( ! $row && PandaTranslate_Edition::allows_language( $language ) ) {
+			$reference = $this->editor_reference( $request );
+			if ( $reference ) {
+				$row = $this->create_editor_row( $reference, $language );
+				if ( is_wp_error( $row ) ) return $row;
+			}
+		}
+		$result = self::auto_translate_known( $key, $language, sanitize_key( $request['api'] ?? '' ), ! $can_publish );
+		if ( $row && ! is_wp_error( $result ) ) $result['editor'] = PandaTranslate_Inline_Protector::editor_view( $row['source_html'], $result['translated_html'] );
 		return is_wp_error( $result ) ? $result : rest_ensure_response( $result );
 	}
 
@@ -746,28 +1105,39 @@ final class PandaTranslate_Plugin {
 		return is_wp_error( $result ) ? $result : rest_ensure_response( array( 'success' => true, 'translation' => $result ) );
 	}
 
-	public static function auto_translate_known( $key, $language, $api_id = '' ) {
-		$result = self::translate_known( $key, $language, $api_id );
+	public static function auto_translate_known( $key, $language, $api_id = '', $draft_only = false ) {
+		$result = self::translate_known( $key, $language, $api_id, $draft_only );
 		$repository = new PandaTranslate_Repository();
 		if ( method_exists( $repository, 'record_error' ) ) $repository->record_error( $key, $language, is_wp_error( $result ) ? $result->get_error_code() . ': ' . PandaTranslate_Translation_Jobs::safe_error( $result ) : '' );
 		return $result;
 	}
 
-	private static function translate_known( $key, $language, $api_id = '' ) {
+	private static function translate_known( $key, $language, $api_id, $draft_only ) {
 		if ( class_exists( 'PandaTranslate_Edition' ) && ! PandaTranslate_Edition::allows_language( $language ) ) return new WP_Error( 'pandatranslate_language', __( 'Select an active target language.', 'pandatranslate' ) );
 		$repository = new PandaTranslate_Repository();
 		$row = $repository->find( $key, $language );
 		if ( ! $row ) return new WP_Error( 'pandatranslate_unit_missing', __( 'Open the page in the visual editor before translating this unit.', 'pandatranslate' ) );
+		if ( 'menu' === ( $row['source_kind'] ?? '' ) && ! PandaTranslate_Menu_Labels::is_current( $row, $language ) ) return array( 'skipped' => true );
 		$s = self::get_settings();
+		if ( $draft_only ) {
+			if ( 'published' === $row['status'] ) return new WP_Error( 'pandatranslate_publish_denied', __( 'Publishing permission is required.', 'pandatranslate' ), array( 'status' => 403 ) );
+			$s['auto_publish'] = 0;
+		}
 		$api_id = $api_id ?: PandaTranslate_Providers::default_id(); $provider = PandaTranslate_Providers::get( $api_id ); if ( is_wp_error( $provider ) ) return $provider;
-		$protected = PandaTranslate_Inline_Protector::protect( $row['source_html'] );
+		$protected = PandaTranslate_Template_Protector::prepare_row( $row );
 		$glossary = PandaTranslate_Features::protect_glossary( $protected['text'], $language );
 		$provider_source = 'gettext' === ( $row['source_kind'] ?? '' ) ? '' : self::provider_language( $s['source_language'] );
 		$translated = $provider->translate( $glossary['text'], $provider_source, self::provider_language( $language ), array( 'unit_key' => $key, 'requested_language' => $language, 'api' => $api_id ) );
 		if ( is_wp_error( $translated ) ) return $translated;
+		return self::finish_automatic_translation( $row, $translated, $protected, $glossary, $s, $language, $api_id );
+	}
+
+	private static function finish_automatic_translation( $row, $translated, $protected, $glossary, $s, $language, $api_id ) {
+		if ( class_exists( 'PandaTranslate_Translation_Jobs' ) && PandaTranslate_Translation_Jobs::is_cancelled() ) return new WP_Error( 'pandatranslate_cancelled', __( 'Translation cancelled. Saved translations are retained.', 'pandatranslate' ) );
+		$repository = new PandaTranslate_Repository();
 		$translated = PandaTranslate_Features::restore_glossary( $translated, $glossary['tokens'] );
 		if ( is_wp_error( $translated ) ) return $translated;
-		$restored = PandaTranslate_Inline_Protector::restore( $translated, $protected['tokens'] );
+		$restored = PandaTranslate_Template_Protector::restore_prepared( $translated, $protected );
 		if ( is_wp_error( $restored ) ) return $restored;
 		if ( class_exists( 'PandaTranslate_Strings' ) && ! PandaTranslate_Strings::same_placeholders( $row['source_html'], $restored ) ) return new WP_Error( 'pandatranslate_variables', __( 'Formatting variables must remain unchanged.', 'pandatranslate' ) );
 		$unit = array( 'key' => $row['unit_key'], 'source_hash' => $row['source_hash'], 'source_html' => $row['source_html'] );
@@ -778,11 +1148,37 @@ final class PandaTranslate_Plugin {
 		return is_wp_error( $saved ) ? $saved : array( 'translated_html' => $restored, 'status' => $status, 'provider' => $provider_id, 'api' => $api_id, 'revision' => method_exists( $repository, 'save_automatic_revision' ) && is_array( $saved ) ? PandaTranslate_Repository::revision( $saved ) : '' );
 	}
 
+	public static function auto_translate_many( array $keys, $language, $api_id, $mode = 'missing' ) {
+		if ( ! PandaTranslate_Edition::allows_language( $language ) ) return array_fill_keys( $keys, new WP_Error( 'pandatranslate_language', __( 'Invalid target language.', 'pandatranslate' ) ) );
+		$provider = PandaTranslate_Providers::get( $api_id );
+		if ( is_wp_error( $provider ) || ! method_exists( $provider, 'translate_many' ) ) { $out = array(); foreach ( $keys as $key ) $out[$key] = is_wp_error( $provider ) ? $provider : self::auto_translate_known( $key, $language, $api_id ); return $out; }
+		$s = self::get_settings(); $repository = new PandaTranslate_Repository(); $rows = $repository->find_many( $keys, $language ); $groups = array(); $items = array(); $out = array();
+		foreach ( $keys as $key ) {
+			$row = $rows[$key] ?? null;
+			if ( ! $row ) { $out[$key] = new WP_Error( 'pandatranslate_unit_missing', __( 'Open the page in the visual editor before translating this unit.', 'pandatranslate' ) ); continue; }
+			if ( 'menu' === ( $row['source_kind'] ?? '' ) && ! PandaTranslate_Menu_Labels::is_current( $row, $language ) ) { $out[$key] = array( 'skipped' => true ); continue; }
+			if ( 'missing' === $mode && 'untranslated' !== $row['status'] && '' !== trim( $row['translated_html'] ) ) { $out[$key] = array( 'skipped' => true ); continue; }
+			$protected = PandaTranslate_Template_Protector::prepare_row( $row ); $glossary = PandaTranslate_Features::protect_glossary( $protected['text'], $language );
+			$source = 'gettext' === ( $row['source_kind'] ?? '' ) ? '' : self::provider_language( $s['source_language'] );
+			$groups[$source][$key] = $glossary['text']; $items[$key] = array( $row, $protected, $glossary );
+		}
+		foreach ( $groups as $source => $texts ) {
+			$values = $provider->translate_many( $texts, $source, self::provider_language( $language ) );
+			foreach ( $texts as $key => $text ) {
+				$value = is_wp_error( $values ) ? $values : ( $values[$key] ?? new WP_Error( 'pandatranslate_google_v2_response', __( 'Google v2 did not return a translation.', 'pandatranslate' ) ) );
+				list( $row, $protected, $glossary ) = $items[$key];
+				$out[$key] = is_wp_error( $value ) ? $value : self::finish_automatic_translation( $row, $value, $protected, $glossary, $s, $language, $api_id );
+				$repository->record_error( $key, $language, is_wp_error( $out[$key] ) ? $out[$key]->get_error_code() . ': ' . PandaTranslate_Translation_Jobs::safe_error( $out[$key] ) : '' );
+			}
+		}
+		return $out;
+	}
+
 	public static function save_known_translation( $key, $language, $translated_text, $status ) {
 		$repository = new PandaTranslate_Repository(); $row = $repository->find( $key, $language );
 		if ( ! $row ) return new WP_Error( 'pandatranslate_unit_missing', __( 'The translation unit does not exist.', 'pandatranslate' ) );
-		$protected = PandaTranslate_Inline_Protector::protect( $row['source_html'] );
-		$restored = PandaTranslate_Inline_Protector::restore( $translated_text, $protected['tokens'] );
+		$protected = PandaTranslate_Template_Protector::prepare_row( $row );
+		$restored = PandaTranslate_Template_Protector::restore_prepared( $translated_text, $protected );
 		if ( is_wp_error( $restored ) ) return $restored;
 		$unit = array( 'key' => $row['unit_key'], 'source_hash' => $row['source_hash'], 'source_html' => $row['source_html'] );
 		$provider = $restored === $row['translated_html'] ? $row['provider'] : 'manual';
@@ -804,7 +1200,9 @@ final class PandaTranslate_Plugin {
 
 	public function floating_switcher() {
 		$s = $this->settings(); if ( empty( $s['switcher_floating'] ) || is_admin() ) return;
-		$markup = $this->switcher_markup( 'floating' ); if ( $markup ) echo '<div class="pandatranslate-floating is-' . esc_attr( $s['switcher_position'] ) . '">' . $markup . '</div>';
+		$markup = $this->switcher_markup( 'floating' );
+		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Complete switcher markup escapes dynamic values in switcher_markup; the position class is escaped here.
+		if ( $markup ) echo '<div class="pandatranslate-floating is-' . esc_attr( $s['switcher_position'] ) . '">' . $markup . '</div>';
 	}
 
 	private function switcher_markup( $context, array $attributes = array() ) {
@@ -846,34 +1244,41 @@ final class PandaTranslate_Plugin {
 	private function provider_usage() { $total = array( 'characters' => 0, 'words' => 0 ); foreach ( (array) get_option( self::PROVIDER_LOG_OPTION, array() ) as $entry ) if ( 'success' === ( $entry['result'] ?? '' ) ) { $total['characters'] += absint( $entry['characters'] ?? 0 ); $total['words'] += absint( $entry['words'] ?? 0 ); } return $total; }
 	private static function provider_language( $language ) { $parts = explode( '-', strtolower( (string) $language ) ); return $parts[0]; }
 
-	public function queue_new_content( $post_id, $post, $update ) { $s = $this->settings(); $api_id = PandaTranslate_Providers::default_id(); if ( empty( $s['auto_enabled'] ) || ! $api_id || 'publish' !== $post->post_status || wp_is_post_revision( $post_id ) || ! in_array( $post->post_type, (array) $s['auto_post_types'], true ) ) return; if ( ! wp_next_scheduled( 'pandatranslate_process_post', array( $post_id, $api_id ) ) ) wp_schedule_single_event( time() + 10, 'pandatranslate_process_post', array( $post_id, $api_id ) ); }
+	public function queue_new_content( $post_id, $post, $update ) {
+		$settings = $this->settings();
+		// Both backend editors and frontend builders that save a WordPress post arrive here.
+		if ( empty( $settings['auto_enabled'] ) || 'publish' !== $post->post_status || '' !== $post->post_password || wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) || ! in_array( $post->post_type, (array) $settings['auto_post_types'], true ) ) return;
+		$api_id = PandaTranslate_Providers::default_id();
+		if ( ! $api_id ) return;
+		$args = array( $post_id, $api_id );
+		if ( ! wp_next_scheduled( 'pandatranslate_process_post', $args ) ) wp_schedule_single_event( time() + 10, 'pandatranslate_process_post', $args );
+	}
 	public function queue_site() {
 		if ( ! current_user_can( 'manage_options' ) ) wp_die( esc_html__( 'Permission required to start this translation run.', 'pandatranslate' ) );
 		check_admin_referer( 'pandatranslate_translate_site', 'pandatranslate_site_nonce' );
-		$input = wp_unslash( $_POST[self::OPTION] ?? array() ); $api_id = sanitize_key( $input['auto_provider'] ?? '' ) ?: PandaTranslate_Providers::default_id();
+		$api_id = sanitize_key( wp_unslash( $_POST[self::OPTION]['auto_provider'] ?? '' ) ) ?: PandaTranslate_Providers::default_id();
+		$input_types = isset( $_POST[self::OPTION]['auto_post_types'] ) ? array_map( 'sanitize_key', (array) wp_unslash( $_POST[self::OPTION]['auto_post_types'] ) ) : null;
 		$provider = PandaTranslate_Providers::get( $api_id ); if ( is_wp_error( $provider ) ) wp_die( esc_html( $provider->get_error_message() ) );
-		$s = $this->settings(); $types = array_values( array_intersect( array_keys( get_post_types( array( 'public' => true ), 'names' ) ), array_map( 'sanitize_key', (array) ( $input['auto_post_types'] ?? $s['auto_post_types'] ) ) ) );
-		$ids = $types ? get_posts( array( 'post_type' => $types, 'post_status' => 'publish', 'posts_per_page' => -1, 'fields' => 'ids', 'orderby' => 'ID', 'order' => 'ASC' ) ) : array();
+		$s = $this->settings(); $types = array_values( array_intersect( array_keys( get_post_types( array( 'public' => true ), 'names' ) ), ( $input_types ?? $s['auto_post_types'] ) ) );
         $languages = array(); foreach ( self::language_rows() as $row ) if ( ! empty( $row['active'] ) && $row['code'] !== $s['source_language'] ) $languages[] = $row['code'];
         if ( ! $languages ) wp_die( esc_html__( 'Select an active target language.', 'pandatranslate' ) );
-        if ( ! $ids ) wp_die( esc_html__( 'No source content was collected. Check published content types and source-page collection.', 'pandatranslate' ) );
-        $job_id = PandaTranslate_Site_Progress::start( $ids, $languages, $api_id ); $index = 0;
-        foreach ( $languages as $language ) foreach ( $ids as $post_id ) { wp_schedule_single_event( time() + 5 + 15 * $index++, 'pandatranslate_process_post', array( $post_id, $api_id, $language, $job_id ) ); }
+        $queued = PandaTranslate_Site_Progress::start_query( $types, $languages, $api_id );
+        if ( is_wp_error( $queued ) ) wp_die( esc_html( $queued->get_error_message() ) );
 
-		wp_safe_redirect( add_query_arg( array( 'page' => 'pandatranslate-translation', 'queued' => count( $ids ) ), admin_url( 'admin.php' ) ) ); exit;
+		wp_safe_redirect( add_query_arg( array( 'page' => 'pandatranslate-translation', 'queued' => $queued['total'] ), admin_url( 'admin.php' ) ) ); exit;
 	}
     public function process_post( $post_id, $api_id = '', $language = '', $job_id = '' ) {
         PandaTranslate_Translation_Jobs::set_run( $job_id ); $job = $job_id ? PandaTranslate_Site_Progress::state( true ) : array();
         if ( PandaTranslate_Translation_Jobs::is_cancelled() || ( $job_id && ( ( $job['id'] ?? '' ) !== $job_id || ! empty( $job['cancelled'] ) ) ) ) return;
-        $api_id = $api_id ?: PandaTranslate_Providers::default_id(); $failed = false; $ran = false;
+        $api_id = $api_id ?: PandaTranslate_Providers::default_id(); $failed = false; $ran = false; $failed_detail = '';
         if ( is_wp_error( PandaTranslate_Providers::get( $api_id ) ) ) $failed = true;
         else foreach ( self::language_rows() as $row ) {
             if ( empty( $row['active'] ) || $row['code'] === self::get_settings()['source_language'] || ( $language && $language !== $row['code'] ) ) continue;
             if ( PandaTranslate_Translation_Jobs::is_cancelled() ) return;
-            $ran = true; $result = PandaTranslate_Translation_Jobs::scan( $post_id, $row['code'], $api_id, (bool) $job_id, $job_id ); $failed = $failed || is_wp_error( $result );
+            $ran = true; $result = PandaTranslate_Translation_Jobs::scan( $post_id, $row['code'], $api_id, (bool) $job_id, $job_id ); $failed = $failed || is_wp_error( $result ); if ( is_wp_error( $result ) ) $failed_detail = PandaTranslate_Translation_Jobs::safe_error( $result );
             if ( ! is_wp_error( $result ) && class_exists( 'PandaTranslate_SEO' ) && ( ! class_exists( 'PandaTranslate_Edition' ) || PandaTranslate_Edition::multilingual() ) ) PandaTranslate_SEO::auto_translate( $post_id, $row['code'], $api_id );
         }
-        if ( class_exists( 'PandaTranslate_Site_Progress' ) ) PandaTranslate_Site_Progress::finish( $job_id, $post_id, $language, $failed || ! $ran );
+        if ( class_exists( 'PandaTranslate_Site_Progress' ) ) PandaTranslate_Site_Progress::finish( $job_id, $post_id, $language, $failed || ! $ran, $failed_detail );
     }
     public function translation_overview() {
         if ( ! current_user_can( 'manage_options' ) ) wp_send_json_error( array(), 403 );
@@ -888,6 +1293,13 @@ final class PandaTranslate_Plugin {
         wp_send_json_success( array( 'html' => $html, 'running' => $running ) );
     }
 
-	private function is_editing() { return isset( $_GET['pandatranslate'] ) && 'edit' === sanitize_key( wp_unslash( $_GET['pandatranslate'] ) ) && ( current_user_can( 'edit_posts' ) || current_user_can( 'pandatranslate_translate' ) ); }
+	public static function editing_request() {
+		if ( ! ( current_user_can( 'edit_posts' ) || current_user_can( 'pandatranslate_translate' ) ) ) return false;
+		$nonce = sanitize_text_field( wp_unslash( $_GET['_pt_editor_nonce'] ?? '' ) );
+		if ( ! wp_verify_nonce( $nonce, 'pandatranslate_editor' ) ) return false;
+		return 'edit' === sanitize_key( wp_unslash( $_GET['pandatranslate'] ?? '' ) );
+	}
+	private function is_editing() { return self::editing_request(); }
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing/display selector or escaped numeric notice. Values are sanitized/allowlisted; no state change is authorized by this GET value.
 	private function target_language() { $requested = isset( $_GET['pt_lang'] ) ? sanitize_key( wp_unslash( $_GET['pt_lang'] ) ) : sanitize_key( get_query_var( 'pt_lang' ) ); if ( ! $requested ) return ''; foreach ( self::language_rows() as $row ) if ( ! empty( $row['active'] ) && $requested === $row['code'] ) return $requested; return ''; }
 }
